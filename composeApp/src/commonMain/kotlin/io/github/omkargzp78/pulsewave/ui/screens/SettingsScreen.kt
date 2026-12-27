@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -127,6 +128,32 @@ fun SettingsScreen(
                                 label = { Text(q.label) },
                             )
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "IPv4 Fallback for YouTube",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.onSurface,
+                            )
+                            Text(
+                                text = "Retries stream resolution over IPv4 if dual-stack returns HTTP 403.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = settings.ipv4FallbackEnabled,
+                            onCheckedChange = { enabled ->
+                                onUpdateSettings(settings.copy(ipv4FallbackEnabled = enabled))
+                                DebugLogger.i("Settings", "IPv4 fallback=$enabled")
+                            },
+                        )
                     }
                 }
             }
