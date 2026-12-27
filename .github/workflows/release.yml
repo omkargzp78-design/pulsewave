@@ -53,7 +53,7 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Install Android SDK 37 & Build Tools
+      - name: Install Android SDK & Build Tools
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
@@ -61,7 +61,15 @@ jobs:
           SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
           echo "Using sdkmanager: $SDKMANAGER"
           yes | "$SDKMANAGER" --licenses >/dev/null || true
-          "$SDKMANAGER" "platforms;android-37" "build-tools;36.0.0" "platform-tools"
+          echo "Available recent platforms:"
+          "$SDKMANAGER" --list 2>/dev/null | grep -E "platforms;android-3[567]|build-tools;3[567]" | head -n 30 || true
+          PLAT=$("$SDKMANAGER" --list 2>/dev/null | awk '{print $1}' | grep -E '^platforms;android-37(\.[0-9]+)?$' | sort -V | tail -n 1 || true)
+          if [ -z "$PLAT" ]; then
+            PLAT=$("$SDKMANAGER" --list 2>/dev/null | awk '{print $1}' | grep -E '^platforms;android-36(\.[0-9]+)?$' | sort -V | tail -n 1 || true)
+          fi
+          BT=$("$SDKMANAGER" --list 2>/dev/null | awk '{print $1}' | grep -E '^build-tools;3[67]\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          echo "Installing: ${PLAT:-platforms;android-36} ${BT:-build-tools;36.0.0} platform-tools"
+          "$SDKMANAGER" "${PLAT:-platforms;android-36}" "${BT:-build-tools;36.0.0}" "platform-tools" || true
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
