@@ -624,7 +624,7 @@ private fun ShelfSquareCard(
                 circular = circular,
             )
             // Subtle hover scrim + floating Play pill
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = hovered && !isActive,
                 enter = fadeIn(),
                 exit = fadeOut(),
