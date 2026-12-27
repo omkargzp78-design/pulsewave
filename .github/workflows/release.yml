@@ -170,16 +170,19 @@ jobs:
       - name: Publish Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           VERSION="${{ inputs.version_name }}"
           TAG="v${VERSION}"
           mkdir -p release-files
           find artifacts -type f \( -name "*.apk" -o -name "*.msi" \) -exec cp {} release-files/ \;
           ls -lh release-files
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-files/* --clobber
+          if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-files/* --repo "$GH_REPO" --clobber
           else
             gh release create "$TAG" release-files/* \
+              --repo "$GH_REPO" \
+              --target "${{ github.sha }}" \
               --title "PulseWave ${TAG}" \
               --notes "PulseWave ${TAG} — Android (arm64-v8a + universal APK) and Windows x64 MSI."
           fi

@@ -1,9 +1,7 @@
 # PulseWave Handoff
 
-- **Completed:**
-  - Milestone 0: Governance, GPL-3.0 LICENSE, `docs/BITCHORD_NOTES.md`, KMP + CMP 1.13.0 scaffold, OLED theme, `DebugLogger`, Gradle 9.6.0 wrapper, CI workflow.
-  - Milestone 1: Real local audio engines (Android Media3 `ExoPlayer` + `MediaSessionService` + `MediaStore`; Windows OpenJFX `MediaPlayer` + optional `mpv` fallback + local `Music` scanner).
-  - Milestone 2: InnerTube `YouTubeMusicSource` + `StreamResolver` (multi-client fallback, `visitorData`, range probe, URL expiry refresh, IPv4 DNS fallback) wired into `Home` & `Search`.
-  - Milestone 3: Expandable `NowPlayingScreen` (dynamic accent respecting OLED `#000000`, LRCLIB synced lyrics with auto-scroll, queue drawer), JSON file persistence (favorites, playlists, settings), IPv4 toggle, Windows system tray + `Ctrl+Space/Arrows` media shortcuts.
-- **Next:** Milestone 4 — Create `omkargzp78-design/pulsewave`, push `main`, trigger `release.yml`, inspect logs, and fix until BOTH Android APK & Windows MSI build green.
-- **Resume:** Say `"continue"` to pick up at Milestone 4.
+- **Status:** ALL MILESTONES (0–4) COMPLETE.
+- **Repo:** https://github.com/omkargzp78-design/pulsewave
+- **Release:** `v0.1.0` (built green on CI run `52106040839`: `PulseWave-0.1.0-android-arm64-v8a.apk` 14M, `PulseWave-0.1.0-android-universal.apk` 14M, `PulseWave-0.1.0-windows-x64.msi` 75M).
+- **Commits:** `c80fa38` (M0), `702c777` (M1), `e8c438a` (M2), `259aeee` (M3), `4a7e8bd`/`9777aa9`/`a19e3a0` (CI SDK 37.1 fix).
+- **Next optional enhancements:** Configure Android release signing secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`) for signed APKs, add Windows SMTC native integration, or add InnerTube cipher fallback if needed for age-restricted tracks.
