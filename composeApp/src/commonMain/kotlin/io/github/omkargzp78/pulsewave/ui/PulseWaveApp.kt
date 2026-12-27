@@ -40,10 +40,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import io.github.omkargzp78.pulsewave.data.StreamResolver
+import io.github.omkargzp78.pulsewave.data.YouTubeMusicSource
 import io.github.omkargzp78.pulsewave.logging.DebugLogger
 import io.github.omkargzp78.pulsewave.model.AppSettings
 import io.github.omkargzp78.pulsewave.model.NavTab
 import io.github.omkargzp78.pulsewave.model.Track
+import io.github.omkargzp78.pulsewave.network.createPlatformHttpClient
 import io.github.omkargzp78.pulsewave.platform.hasLocalAudioPermission
 import io.github.omkargzp78.pulsewave.platform.platformDisplayName
 import io.github.omkargzp78.pulsewave.platform.requestLocalAudioPermissionIfNeeded
@@ -69,31 +72,61 @@ private fun iconFor(tab: NavTab) = when (tab) {
 @Composable
 fun PulseWaveApp() {
     val scope = rememberCoroutineScope()
-    val engine = remember { createAudioPlayerEngine() }
+    var settings by remember { mutableStateOf(AppSettings()) }
+
+    val normalHttp = remember { createPlatformHttpClient(forceIpv4ForYouTube = false) }
+    val ipv4Http = remember { createPlatformHttpClient(forceIpv4ForYouTube = true) }
+    val ytSource = remember { YouTubeMusicSource { normalHttp } }
+    val streamResolver = remember {
+        StreamResolver(
+            normalClient = normalHttp,
+            ipv4Client = ipv4Http,
+            ytSource = ytSource,
+            qualityProvider = { settings.audioQuality },
+            ipv4FallbackEnabled = { settings.ipv4FallbackEnabled },
+        )
+    }
+
+    val engine = remember {
+        createAudioPlayerEngine().also { player ->
+            player.streamUrlResolver = { track, forceRefresh ->
+                streamResolver.resolve(track, forceRefresh)
+            }
+        }
+    }
     val localScanner = remember { createLocalMusicScanner() }
     val playbackState by engine.state.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var settings by remember { mutableStateOf(AppSettings()) }
     var activeTab by remember { mutableStateOf(NavTab.HOME) }
     var favorites by remember { mutableStateOf(emptySet<String>()) }
     var localTracks by remember { mutableStateOf(emptyList<Track>()) }
+    var recommendedTracks by remember { mutableStateOf(emptyList<Track>()) }
+    var isLoadingHome by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onDispose {
             engine.release()
+            normalHttp.close()
+            ipv4Http.close()
         }
     }
 
     val refreshLocal: () -> Unit = {
         requestLocalAudioPermissionIfNeeded { granted ->
             if (granted) {
-                scope.launch {
-                    localTracks = localScanner.scanLocalTracks()
-                }
+                scope.launch { localTracks = localScanner.scanLocalTracks() }
             } else {
                 DebugLogger.w("Library", "Local audio permission denied by user")
             }
+        }
+    }
+
+    val refreshHome: () -> Unit = {
+        scope.launch {
+            isLoadingHome = true
+            recommendedTracks = ytSource.homeRecommendations()
+            isLoadingHome = false
         }
     }
 
@@ -104,6 +137,7 @@ fun PulseWaveApp() {
         } else {
             refreshLocal()
         }
+        refreshHome()
     }
 
     LaunchedEffect(playbackState.errorMessage) {
@@ -133,10 +167,13 @@ fun PulseWaveApp() {
                     when (activeTab) {
                         NavTab.HOME -> HomeScreen(
                             localTracks = localTracks,
+                            recommendedTracks = recommendedTracks,
+                            isLoadingHome = isLoadingHome,
                             favorites = favorites,
                             currentTrackId = playbackState.currentTrack?.id,
                             onPlayQueue = playQueue,
                             onToggleFavorite = toggleFavorite,
+                            onRefreshHome = refreshHome,
                             onNavigateSearch = { activeTab = NavTab.SEARCH },
                             modifier = mod,
                         )
@@ -144,6 +181,7 @@ fun PulseWaveApp() {
                             localTracks = localTracks,
                             favorites = favorites,
                             currentTrackId = playbackState.currentTrack?.id,
+                            onSearchOnline = { ytSource.search(it) },
                             onPlayQueue = playQueue,
                             onToggleFavorite = toggleFavorite,
                             modifier = mod,
