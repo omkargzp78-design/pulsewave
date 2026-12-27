@@ -24,24 +24,31 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.omkargzp78.pulsewave.logging.DebugLogger
 import io.github.omkargzp78.pulsewave.model.AppSettings
 import io.github.omkargzp78.pulsewave.model.NavTab
-import io.github.omkargzp78.pulsewave.model.PlaybackState
-import io.github.omkargzp78.pulsewave.model.RepeatMode
 import io.github.omkargzp78.pulsewave.model.Track
+import io.github.omkargzp78.pulsewave.platform.hasLocalAudioPermission
 import io.github.omkargzp78.pulsewave.platform.platformDisplayName
+import io.github.omkargzp78.pulsewave.platform.requestLocalAudioPermissionIfNeeded
+import io.github.omkargzp78.pulsewave.playback.createAudioPlayerEngine
+import io.github.omkargzp78.pulsewave.playback.createLocalMusicScanner
 import io.github.omkargzp78.pulsewave.ui.components.AndroidMiniPlayer
 import io.github.omkargzp78.pulsewave.ui.components.DesktopPlayerBar
 import io.github.omkargzp78.pulsewave.ui.icons.PulseIcons
@@ -50,6 +57,7 @@ import io.github.omkargzp78.pulsewave.ui.screens.LibraryScreen
 import io.github.omkargzp78.pulsewave.ui.screens.SearchScreen
 import io.github.omkargzp78.pulsewave.ui.screens.SettingsScreen
 import io.github.omkargzp78.pulsewave.ui.theme.PulseWaveTheme
+import kotlinx.coroutines.launch
 
 private fun iconFor(tab: NavTab) = when (tab) {
     NavTab.HOME -> PulseIcons.Home
@@ -60,14 +68,49 @@ private fun iconFor(tab: NavTab) = when (tab) {
 
 @Composable
 fun PulseWaveApp() {
+    val scope = rememberCoroutineScope()
+    val engine = remember { createAudioPlayerEngine() }
+    val localScanner = remember { createLocalMusicScanner() }
+    val playbackState by engine.state.collectAsState()
+    val snackbarHostState = remember { SnackbarHostState() }
+
     var settings by remember { mutableStateOf(AppSettings()) }
     var activeTab by remember { mutableStateOf(NavTab.HOME) }
     var favorites by remember { mutableStateOf(emptySet<String>()) }
-    var playbackState by remember { mutableStateOf(PlaybackState()) }
-    val localTracks = remember { emptyList<Track>() }
+    var localTracks by remember { mutableStateOf(emptyList<Track>()) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            engine.release()
+        }
+    }
+
+    val refreshLocal: () -> Unit = {
+        requestLocalAudioPermissionIfNeeded { granted ->
+            if (granted) {
+                scope.launch {
+                    localTracks = localScanner.scanLocalTracks()
+                }
+            } else {
+                DebugLogger.w("Library", "Local audio permission denied by user")
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         DebugLogger.i("App", "PulseWave started on ${platformDisplayName()}")
+        if (hasLocalAudioPermission()) {
+            localTracks = localScanner.scanLocalTracks()
+        } else {
+            refreshLocal()
+        }
+    }
+
+    LaunchedEffect(playbackState.errorMessage) {
+        playbackState.errorMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            engine.clearError()
+        }
     }
 
     val toggleFavorite: (Track) -> Unit = { track ->
@@ -75,39 +118,7 @@ fun PulseWaveApp() {
     }
 
     val playQueue: (List<Track>, Int) -> Unit = { queue, index ->
-        playbackState = playbackState.copy(
-            queue = queue,
-            currentIndex = index,
-            isPlaying = true,
-            positionMs = 0L,
-            durationMs = queue.getOrNull(index)?.durationMs ?: 0L,
-        )
-    }
-
-    val togglePlayPause: () -> Unit = {
-        playbackState = playbackState.copy(isPlaying = !playbackState.isPlaying)
-    }
-
-    val skipNext: () -> Unit = {
-        if (playbackState.queue.isNotEmpty()) {
-            val next = (playbackState.currentIndex + 1) % playbackState.queue.size
-            playbackState = playbackState.copy(
-                currentIndex = next,
-                positionMs = 0L,
-                durationMs = playbackState.queue[next].durationMs,
-            )
-        }
-    }
-
-    val skipPrev: () -> Unit = {
-        if (playbackState.queue.isNotEmpty()) {
-            val prev = if (playbackState.currentIndex <= 0) playbackState.queue.lastIndex else playbackState.currentIndex - 1
-            playbackState = playbackState.copy(
-                currentIndex = prev,
-                positionMs = 0L,
-                durationMs = playbackState.queue[prev].durationMs,
-            )
-        }
+        engine.setQueueAndPlay(queue, index)
     }
 
     PulseWaveTheme(themeMode = settings.themeMode) {
@@ -141,7 +152,7 @@ fun PulseWaveApp() {
                             localTracks = localTracks,
                             favorites = favorites,
                             currentTrackId = playbackState.currentTrack?.id,
-                            onRefreshLocal = { DebugLogger.i("Library", "Rescan requested") },
+                            onRefreshLocal = refreshLocal,
                             onPlayQueue = playQueue,
                             onToggleFavorite = toggleFavorite,
                             modifier = mod,
@@ -155,7 +166,6 @@ fun PulseWaveApp() {
                 }
 
                 if (useDesktopLayout) {
-                    // Windows / wide layout: Left NavigationRail + full bottom player bar
                     Column(modifier = Modifier.fillMaxSize()) {
                         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
                             NavigationRail(
@@ -167,12 +177,7 @@ fun PulseWaveApp() {
                                     NavigationRailItem(
                                         selected = activeTab == tab,
                                         onClick = { activeTab = tab },
-                                        icon = {
-                                            Icon(
-                                                imageVector = iconFor(tab),
-                                                contentDescription = tab.label,
-                                            )
-                                        },
+                                        icon = { Icon(iconFor(tab), contentDescription = tab.label) },
                                         label = { Text(tab.label) },
                                     )
                                 }
@@ -192,36 +197,27 @@ fun PulseWaveApp() {
                             state = playbackState,
                             isFavorite = playbackState.currentTrack?.id in favorites,
                             onExpand = {},
-                            onPlayPause = togglePlayPause,
-                            onPrevious = skipPrev,
-                            onNext = skipNext,
-                            onSeek = { playbackState = playbackState.copy(positionMs = it) },
-                            onToggleShuffle = {
-                                playbackState = playbackState.copy(shuffleEnabled = !playbackState.shuffleEnabled)
-                            },
-                            onCycleRepeat = {
-                                val next = when (playbackState.repeatMode) {
-                                    RepeatMode.OFF -> RepeatMode.ALL
-                                    RepeatMode.ALL -> RepeatMode.ONE
-                                    RepeatMode.ONE -> RepeatMode.OFF
-                                }
-                                playbackState = playbackState.copy(repeatMode = next)
-                            },
-                            onVolumeChange = { playbackState = playbackState.copy(volume = it) },
+                            onPlayPause = { engine.togglePlayPause() },
+                            onPrevious = { engine.previous() },
+                            onNext = { engine.next() },
+                            onSeek = { engine.seekTo(it) },
+                            onToggleShuffle = { engine.toggleShuffle() },
+                            onCycleRepeat = { engine.cycleRepeat() },
+                            onVolumeChange = { engine.setVolume(it) },
                             onToggleFavorite = { playbackState.currentTrack?.let(toggleFavorite) },
                         )
                     }
                 } else {
-                    // Android / compact layout: docked mini-player + bottom navigation bar
                     Scaffold(
                         containerColor = MaterialTheme.colorScheme.background,
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
                         bottomBar = {
                             Column(modifier = Modifier.navigationBarsPadding()) {
                                 AndroidMiniPlayer(
                                     state = playbackState,
                                     onExpand = {},
-                                    onPlayPause = togglePlayPause,
-                                    onNext = skipNext,
+                                    onPlayPause = { engine.togglePlayPause() },
+                                    onNext = { engine.next() },
                                 )
                                 NavigationBar(
                                     containerColor = MaterialTheme.colorScheme.surface,
@@ -231,12 +227,7 @@ fun PulseWaveApp() {
                                         NavigationBarItem(
                                             selected = activeTab == tab,
                                             onClick = { activeTab = tab },
-                                            icon = {
-                                                Icon(
-                                                    imageVector = iconFor(tab),
-                                                    contentDescription = tab.label,
-                                                )
-                                            },
+                                            icon = { Icon(iconFor(tab), contentDescription = tab.label) },
                                             label = { Text(tab.label) },
                                         )
                                     }

@@ -14,6 +14,14 @@ val rawVersion = providers.gradleProperty("appVersionName").orNull
 // Hard Rule 4: Windows MSI packageVersion must be strictly numeric MAJOR.MINOR.PATCH
 val msiVersion = Regex("""^\d+\.\d+\.\d+""").find(rawVersion)?.value ?: "0.1.0"
 
+val osName = System.getProperty("os.name").lowercase()
+val javafxPlatform = when {
+    osName.contains("win") -> "win"
+    osName.contains("mac") -> "mac"
+    else -> "linux"
+}
+val javafxVersion = libs.versions.javafx.get()
+
 kotlin {
     android {
         namespace = "io.github.omkargzp78.pulsewave.shared"
@@ -54,6 +62,9 @@ kotlin {
             implementation(libs.kotlinx.coroutines.android)
             implementation(libs.ktor.client.okhttp)
             implementation(libs.androidx.core.ktx)
+            implementation(libs.media3.exoplayer)
+            implementation(libs.media3.session)
+            implementation(libs.media3.datasource.okhttp)
         }
 
         val desktopMain by getting {
@@ -61,6 +72,9 @@ kotlin {
                 implementation(compose.desktop.currentOs)
                 implementation(libs.kotlinx.coroutines.swing)
                 implementation(libs.ktor.client.okhttp)
+                implementation("org.openjfx:javafx-base:$javafxVersion:$javafxPlatform")
+                implementation("org.openjfx:javafx-graphics:$javafxVersion:$javafxPlatform")
+                implementation("org.openjfx:javafx-media:$javafxVersion:$javafxPlatform")
             }
         }
     }
