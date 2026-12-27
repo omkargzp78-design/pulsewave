@@ -16,6 +16,7 @@ import androidx.media3.session.SessionToken
 import io.github.omkargzp78.pulsewave.logging.DebugLogger
 import io.github.omkargzp78.pulsewave.model.PlaybackState
 import io.github.omkargzp78.pulsewave.model.RepeatMode
+import io.github.omkargzp78.pulsewave.model.StreamStats
 import io.github.omkargzp78.pulsewave.model.Track
 import io.github.omkargzp78.pulsewave.platform.AndroidPlatformHolder
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.random.Random
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -41,6 +43,9 @@ class AndroidAudioPlayerEngine : AudioPlayerEngine {
     override val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
     override var streamUrlResolver: (suspend (Track, Boolean) -> ResolvedStream?)? = null
+    override var localDownloadLookup: ((String) -> String?)? = null
+    override var onTrackStarted: ((Track) -> Unit)? = null
+    override var onQueueAlmostEnded: ((Track) -> Unit)? = null
 
     private var controller: MediaController? = null
     private var positionJob: Job? = null
@@ -71,7 +76,6 @@ class AndroidAudioPlayerEngine : AudioPlayerEngine {
             val current = _state.value.currentTrack
             DebugLogger.e("AndroidAudio", "Player error for '${current?.title}': ${error.errorCodeName}", error)
 
-            // Retry once with forced stream URL refresh when playing a remote stream
             if (current != null && current.isStream && retriedRefreshForTrackId != current.id) {
                 retriedRefreshForTrackId = current.id
                 DebugLogger.w("AndroidAudio", "Retrying stream URL refresh for ${current.id}")
@@ -113,6 +117,7 @@ class AndroidAudioPlayerEngine : AudioPlayerEngine {
                         controller = mc
                         mc.addListener(playerListener)
                         mc.volume = _state.value.volume
+                        mc.setPlaybackSpeed(_state.value.playbackSpeed)
                         DebugLogger.i("AndroidAudio", "MediaController connected")
                         onReady?.invoke(mc)
                     }
@@ -142,48 +147,72 @@ class AndroidAudioPlayerEngine : AudioPlayerEngine {
 
     private fun loadAndPlayCurrent(forceRefresh: Boolean) {
         val track = _state.value.currentTrack ?: return
+        onTrackStarted?.invoke(track)
+        if (_state.value.currentIndex >= _state.value.queue.lastIndex) {
+            onQueueAlmostEnded?.invoke(track)
+        }
+
         activeLoadJob?.cancel()
         activeLoadJob = scope.launch {
             _state.update { it.copy(isBuffering = true, errorMessage = null) }
 
+            val offlinePath = localDownloadLookup?.invoke(track.id)?.takeIf { File(it).isFile }
             val resolvedUri: String
             val mimeType: String?
-            if (track.isStream) {
-                val resolver = streamUrlResolver
-                if (resolver == null) {
-                    DebugLogger.w("AndroidAudio", "No stream resolver registered for ${track.title}")
-                    _state.update { it.copy(isBuffering = false, isPlaying = false, errorMessage = "Stream resolver not ready") }
-                    return@launch
+            val stats: StreamStats
+
+            when {
+                offlinePath != null -> {
+                    resolvedUri = Uri.fromFile(File(offlinePath)).toString()
+                    mimeType = track.mimeType ?: "audio/mp4"
+                    stats = StreamStats("Offline Download", mimeType.substringBefore(';'), 0, "Local Disk", false)
+                    DebugLogger.i("AndroidAudio", "Playing offline download '${track.title}'")
                 }
-                val stream = withContext(Dispatchers.IO) { resolver(track, forceRefresh) }
-                if (stream == null) {
-                    DebugLogger.e("AndroidAudio", "Failed to resolve stream URL for '${track.title}' (${track.id})")
-                    _state.update {
-                        it.copy(
-                            isBuffering = false,
-                            isPlaying = false,
-                            errorMessage = "Could not resolve audio stream for ${track.title}",
-                        )
+                track.isLocalOrDownloaded -> {
+                    resolvedUri = if (track.uri.startsWith("/")) Uri.fromFile(File(track.uri)).toString() else track.uri
+                    mimeType = track.mimeType
+                    stats = StreamStats("Local File", mimeType ?: "audio", 0, "MediaStore", false)
+                    DebugLogger.i("AndroidAudio", "Playing local track '${track.title}'")
+                }
+                else -> {
+                    val resolver = streamUrlResolver
+                    if (resolver == null) {
+                        _state.update { it.copy(isBuffering = false, isPlaying = false, errorMessage = "Stream resolver not ready") }
+                        return@launch
                     }
-                    return@launch
+                    val stream = withContext(Dispatchers.IO) { resolver(track, forceRefresh) }
+                    if (stream == null) {
+                        DebugLogger.e("AndroidAudio", "Failed to resolve stream URL for '${track.title}' (${track.id})")
+                        _state.update {
+                            it.copy(
+                                isBuffering = false,
+                                isPlaying = false,
+                                errorMessage = "Could not resolve audio stream for ${track.title}",
+                            )
+                        }
+                        return@launch
+                    }
+                    AndroidStreamHeaders.register(stream.url, stream.headers)
+                    resolvedUri = stream.url
+                    mimeType = stream.mimeType
+                    stats = StreamStats(
+                        sourceLabel = "YouTube Music",
+                        codec = stream.mimeType.substringBefore(';').substringAfter('/'),
+                        bitrateKbps = stream.bitrateKbps,
+                        clientName = stream.clientName,
+                        usedIpv4 = stream.usedIpv4,
+                    )
+                    DebugLogger.i("AndroidAudio", "Playing stream ${track.id} via ${stream.clientName} (${stream.bitrateKbps} kbps)")
                 }
-                AndroidStreamHeaders.register(stream.url, stream.headers)
-                resolvedUri = stream.url
-                mimeType = stream.mimeType
-                DebugLogger.i("AndroidAudio", "Playing stream ${track.id} via ${stream.clientName} (${stream.bitrateKbps} kbps)")
-            } else {
-                resolvedUri = track.uri
-                mimeType = track.mimeType
-                DebugLogger.i("AndroidAudio", "Playing local track '${track.title}'")
             }
+
+            _state.update { it.copy(stats = stats) }
 
             val metadata = MediaMetadata.Builder()
                 .setTitle(track.title)
                 .setArtist(track.artist)
                 .setAlbumTitle(track.album)
-                .apply {
-                    track.artworkUrl?.let { setArtworkUri(Uri.parse(it)) }
-                }
+                .apply { track.artworkUrl?.let { setArtworkUri(Uri.parse(it)) } }
                 .build()
 
             val mediaItem = MediaItem.Builder()
@@ -197,19 +226,15 @@ class AndroidAudioPlayerEngine : AudioPlayerEngine {
 
             ensureControllerConnected { mc ->
                 mc.setMediaItem(mediaItem)
+                mc.setPlaybackSpeed(_state.value.playbackSpeed)
                 mc.prepare()
                 mc.play()
             }
         }
     }
 
-    override fun play() {
-        ensureControllerConnected { it.play() }
-    }
-
-    override fun pause() {
-        controller?.pause()
-    }
+    override fun play() { ensureControllerConnected { it.play() } }
+    override fun pause() { controller?.pause() }
 
     override fun togglePlayPause() {
         val mc = controller
@@ -238,12 +263,7 @@ class AndroidAudioPlayerEngine : AudioPlayerEngine {
         }
         retriedRefreshForTrackId = null
         _state.update {
-            it.copy(
-                currentIndex = nextIdx,
-                positionMs = 0L,
-                durationMs = snap.queue[nextIdx].durationMs,
-                errorMessage = null,
-            )
+            it.copy(currentIndex = nextIdx, positionMs = 0L, durationMs = snap.queue[nextIdx].durationMs, errorMessage = null)
         }
         loadAndPlayCurrent(false)
     }
@@ -258,12 +278,7 @@ class AndroidAudioPlayerEngine : AudioPlayerEngine {
         val prevIdx = if (snap.currentIndex <= 0) snap.queue.lastIndex else snap.currentIndex - 1
         retriedRefreshForTrackId = null
         _state.update {
-            it.copy(
-                currentIndex = prevIdx,
-                positionMs = 0L,
-                durationMs = snap.queue[prevIdx].durationMs,
-                errorMessage = null,
-            )
+            it.copy(currentIndex = prevIdx, positionMs = 0L, durationMs = snap.queue[prevIdx].durationMs, errorMessage = null)
         }
         loadAndPlayCurrent(false)
     }
@@ -271,24 +286,16 @@ class AndroidAudioPlayerEngine : AudioPlayerEngine {
     private fun handleTrackEnded() {
         val snap = _state.value
         when (snap.repeatMode) {
-            RepeatMode.ONE -> {
-                seekTo(0L)
-                play()
-            }
+            RepeatMode.ONE -> { seekTo(0L); play() }
             RepeatMode.ALL -> next()
             RepeatMode.OFF -> {
-                if (snap.currentIndex < snap.queue.lastIndex || snap.shuffleEnabled) {
-                    next()
-                } else {
-                    _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
-                }
+                if (snap.currentIndex < snap.queue.lastIndex || snap.shuffleEnabled) next()
+                else _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
             }
         }
     }
 
-    override fun toggleShuffle() {
-        _state.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
-    }
+    override fun toggleShuffle() { _state.update { it.copy(shuffleEnabled = !it.shuffleEnabled) } }
 
     override fun cycleRepeat() {
         _state.update {
@@ -307,10 +314,28 @@ class AndroidAudioPlayerEngine : AudioPlayerEngine {
         _state.update { it.copy(volume = v) }
     }
 
+    override fun setPlaybackSpeed(speed: Float) {
+        val s = speed.coerceIn(0.5f, 2.0f)
+        controller?.setPlaybackSpeed(s)
+        _state.update { it.copy(playbackSpeed = s) }
+    }
+
+    override fun setSkipSilence(enabled: Boolean) {
+        PulseWavePlaybackService.activePlayerRef?.skipSilenceEnabled = enabled
+    }
+
     override fun addToQueue(track: Track) {
         _state.update {
-            val newQueue = it.queue + track
-            it.copy(queue = newQueue, currentIndex = if (it.currentIndex < 0) 0 else it.currentIndex)
+            it.copy(queue = it.queue + track, currentIndex = if (it.currentIndex < 0) 0 else it.currentIndex)
+        }
+    }
+
+    override fun appendToQueue(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        _state.update { snap ->
+            val existing = snap.queue.map { it.id }.toSet()
+            val fresh = tracks.filter { it.id !in existing }
+            if (fresh.isEmpty()) snap else snap.copy(queue = snap.queue + fresh)
         }
     }
 
@@ -328,9 +353,7 @@ class AndroidAudioPlayerEngine : AudioPlayerEngine {
         }
     }
 
-    override fun clearError() {
-        _state.update { it.copy(errorMessage = null) }
-    }
+    override fun clearError() { _state.update { it.copy(errorMessage = null) } }
 
     private fun startPositionPolling() {
         positionJob?.cancel()
@@ -345,15 +368,12 @@ class AndroidAudioPlayerEngine : AudioPlayerEngine {
                         )
                     }
                 }
-                delay(500L)
+                delay(450L)
             }
         }
     }
 
-    private fun stopPositionPolling() {
-        positionJob?.cancel()
-        positionJob = null
-    }
+    private fun stopPositionPolling() { positionJob?.cancel(); positionJob = null }
 
     override fun release() {
         stopPositionPolling()

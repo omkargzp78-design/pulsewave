@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,16 +68,12 @@ private enum class NowPlayingTab(val label: String) {
     QUEUE("Queue"),
 }
 
-/**
- * Generates a tasteful dynamic accent color for the current track without
- * running heavy full-screen blur shaders or platform-specific bitmap APIs.
- */
 fun dynamicAccentForTrack(track: Track?): Color {
-    if (track == null) return Color(0xFF8B6BFF)
+    if (track == null) return Color(0xFFFF3B5C)
     val palette = listOf(
+        Color(0xFFFF3B5C),
         Color(0xFF8B6BFF),
         Color(0xFF4FD1C5),
-        Color(0xFFFF7A90),
         Color(0xFF60A5FA),
         Color(0xFFF59E0B),
         Color(0xFFA78BFA),
@@ -91,7 +88,10 @@ fun NowPlayingScreen(
     state: PlaybackState,
     lyrics: LyricsResult,
     isLoadingLyrics: Boolean,
+    lyricsOffsetMs: Long,
     isFavorite: Boolean,
+    isDownloaded: Boolean,
+    sleepTimerRemainingMin: Int?,
     playlists: List<Playlist>,
     accentColor: Color,
     isOledMode: Boolean,
@@ -103,6 +103,10 @@ fun NowPlayingScreen(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onDownloadTrack: (Track) -> Unit,
+    onSetPlaybackSpeed: (Float) -> Unit,
+    onSetSleepTimer: (Int?) -> Unit,
+    onAdjustLyricsOffset: (Long) -> Unit,
     onAddTrackToPlaylist: (playlistId: String, track: Track) -> Unit,
     onPlayQueueIndex: (Int) -> Unit,
     onRemoveQueueIndex: (Int) -> Unit,
@@ -112,100 +116,82 @@ fun NowPlayingScreen(
     val colors = MaterialTheme.colorScheme
     var tab by remember { mutableStateOf(NowPlayingTab.PLAYER) }
     var showAddToPlaylist by remember { mutableStateOf(false) }
+    var showSleepDialog by remember { mutableStateOf(false) }
+    var showStats by remember { mutableStateOf(false) }
 
     val bgBrush = if (isOledMode) {
-        // Pure Black OLED keeps background #000000 with only a subtle top accent wash
-        Brush.verticalGradient(
-            listOf(accentColor.copy(alpha = 0.16f), Color(0xFF000000), Color(0xFF000000)),
-        )
+        Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.16f), Color(0xFF000000), Color(0xFF000000)))
     } else {
-        Brush.verticalGradient(
-            listOf(accentColor.copy(alpha = 0.24f), colors.background, colors.background),
-        )
+        Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.25f), Color(0xFF101014), Color(0xFF0B0B0D)))
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(bgBrush)
-            .statusBarsPadding(),
-    ) {
+    Box(modifier = modifier.fillMaxSize().background(bgBrush).statusBarsPadding()) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            // Top bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 IconButton(onClick = onClose) {
-                    Icon(
-                        imageVector = PulseIcons.ChevronDown,
-                        contentDescription = "Close Now Playing",
-                        tint = colors.onBackground,
-                    )
+                    Icon(PulseIcons.ChevronDown, contentDescription = "Close", tint = Color.White)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NowPlayingTab.entries.forEach { t ->
-                        FilterChip(
-                            selected = tab == t,
-                            onClick = { tab = t },
-                            label = { Text(t.label) },
-                        )
+                        FilterChip(selected = tab == t, onClick = { tab = t }, label = { Text(t.label) })
                     }
                 }
-                IconButton(onClick = { showAddToPlaylist = true }) {
-                    Icon(
-                        imageVector = PulseIcons.Plus,
-                        contentDescription = "Add to playlist",
-                        tint = colors.onBackground,
-                    )
+                IconButton(onClick = { showStats = !showStats }) {
+                    Icon(PulseIcons.Headphones, contentDescription = "Stats for nerds", tint = if (showStats) accentColor else Color.White)
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            if (showStats) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "SRC: ${state.stats.sourceLabel} • CODEC: ${state.stats.codec} • ${state.stats.bitrateKbps} kbps",
+                            fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = Color.White.copy(alpha = 0.85f),
+                        )
+                        Text(
+                            text = "CLIENT: ${state.stats.clientName}${if (state.stats.usedIpv4) " [IPv4]" else ""}",
+                            fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = accentColor,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
 
             when (tab) {
                 NowPlayingTab.PLAYER -> {
                     Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
-                        ArtworkThumb(
-                            artworkUrl = track.artworkUrl,
-                            title = track.title,
-                            size = 260.dp,
-                            cornerRadius = 22.dp,
-                        )
-                        Spacer(Modifier.height(26.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
+                        ArtworkThumb(track.artworkUrl, track.title, size = 256.dp, cornerRadius = 20.dp)
+                        Spacer(Modifier.height(22.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.onBackground,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Spacer(Modifier.height(4.dp))
+                                Text(track.title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Spacer(Modifier.height(3.dp))
                                 Text(
                                     text = buildString {
                                         append(track.artist)
                                         if (track.album.isNotBlank()) append(" • ${track.album}")
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.onSurfaceVariant,
+                                    color = Color.White.copy(alpha = 0.72f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -214,51 +200,102 @@ fun NowPlayingScreen(
                                 Icon(
                                     imageVector = if (isFavorite) PulseIcons.HeartFilled else PulseIcons.Heart,
                                     contentDescription = "Favorite",
-                                    tint = if (isFavorite) accentColor else colors.onSurfaceVariant,
-                                    modifier = Modifier.size(26.dp),
+                                    tint = if (isFavorite) accentColor else Color.White.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(24.dp),
                                 )
                             }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        // Action pill row: Download, Sleep Timer, Speed, Add to Playlist
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (track.isStream) {
+                                FilterChip(
+                                    selected = isDownloaded,
+                                    onClick = { if (!isDownloaded) onDownloadTrack(track) },
+                                    label = { Text(if (isDownloaded) "Saved" else "Download") },
+                                    leadingIcon = { Icon(if (isDownloaded) PulseIcons.Check else PulseIcons.Download, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                                )
+                            }
+                            FilterChip(
+                                selected = sleepTimerRemainingMin != null,
+                                onClick = { showSleepDialog = true },
+                                label = { Text(if (sleepTimerRemainingMin != null) "${sleepTimerRemainingMin}m" else "Sleep") },
+                                leadingIcon = { Icon(PulseIcons.Timer, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                            )
+                            FilterChip(
+                                selected = state.playbackSpeed != 1.0f,
+                                onClick = {
+                                    val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                                    val next = speeds[(speeds.indexOfFirst { abs(it - state.playbackSpeed) < 0.05f } + 1) % speeds.size]
+                                    onSetPlaybackSpeed(next)
+                                },
+                                label = { Text("${state.playbackSpeed}×") },
+                            )
+                            FilterChip(
+                                selected = false,
+                                onClick = { showAddToPlaylist = true },
+                                label = { Text("Playlist") },
+                                leadingIcon = { Icon(PulseIcons.Plus, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                            )
                         }
                     }
                 }
 
                 NowPlayingTab.LYRICS -> {
-                    SyncedLyricsView(
-                        lyrics = lyrics,
-                        isLoading = isLoadingLyrics,
-                        positionMs = state.positionMs,
-                        accentColor = accentColor,
-                        onSeek = onSeek,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                    )
+                    Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        ) {
+                            Text("Timing offset: ${lyricsOffsetMs / 1000.0}s", fontSize = 12.sp, color = Color.White.copy(alpha = 0.7f))
+                            TextButton(onClick = { onAdjustLyricsOffset(-500L) }) { Text("-0.5s") }
+                            TextButton(onClick = { onAdjustLyricsOffset(500L) }) { Text("+0.5s") }
+                        }
+                        if (isLoadingLyrics) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("Searching LRCLIB…", color = Color.White.copy(alpha = 0.7f))
+                            }
+                        } else if (lyrics.synced.isNotEmpty()) {
+                            val activeIndex = LrcParser.activeLineIndex(lyrics.synced, state.positionMs + lyricsOffsetMs)
+                            val listState = rememberLazyListState()
+                            LaunchedEffect(activeIndex) {
+                                if (activeIndex >= 0) listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+                            }
+                            LazyColumn(state = listState, contentPadding = PaddingValues(vertical = 28.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                itemsIndexed(lyrics.synced) { idx, line ->
+                                    val isActive = idx == activeIndex
+                                    Text(
+                                        text = if (line.isGap) "♪  ♪  ♪" else line.text,
+                                        style = if (isActive) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isActive) Color.White else Color.White.copy(alpha = 0.42f),
+                                        modifier = Modifier.fillMaxWidth().clickable { onSeek((line.timeMs - lyricsOffsetMs).coerceAtLeast(0L)) },
+                                    )
+                                }
+                            }
+                        } else if (!lyrics.plainText.isNullOrBlank()) {
+                            LazyColumn(contentPadding = PaddingValues(vertical = 16.dp)) {
+                                item { Text(lyrics.plainText, style = MaterialTheme.typography.titleMedium, color = Color.White.copy(alpha = 0.9f), lineHeight = 28.sp) }
+                            }
+                        } else {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text("No synced lyrics found on LRCLIB.", color = Color.White.copy(alpha = 0.7f), textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
                 }
 
                 NowPlayingTab.QUEUE -> {
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        itemsIndexed(state.queue, key = { idx, t -> "$idx:${t.id}" }) { idx, item ->
+                    LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        itemsIndexed(state.queue, key = { idx, t -> "npq:$idx:${t.id}" }) { idx, item ->
                             TrackRow(
                                 track = item,
                                 isActive = idx == state.currentIndex,
                                 onClick = { onPlayQueueIndex(idx) },
                                 trailing = {
-                                    IconButton(
-                                        onClick = { onRemoveQueueIndex(idx) },
-                                        modifier = Modifier.size(34.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = PulseIcons.Trash,
-                                            contentDescription = "Remove from queue",
-                                            tint = colors.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp),
-                                        )
+                                    IconButton(onClick = { onRemoveQueueIndex(idx) }, modifier = Modifier.size(34.dp)) {
+                                        Icon(PulseIcons.Trash, contentDescription = "Remove", tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
                                     }
                                 },
                             )
@@ -267,98 +304,44 @@ fun NowPlayingScreen(
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
-
-            // Transport bar shared across all 3 Now-Playing views
+            // Shared bottom transport
             Column(modifier = Modifier.fillMaxWidth().padding(bottom = 14.dp)) {
                 Slider(
-                    value = if (state.durationMs > 0L) {
-                        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-                    } else 0f,
-                    onValueChange = { frac ->
-                        if (state.durationMs > 0L) onSeek((frac * state.durationMs).toLong())
-                    },
+                    value = if (state.durationMs > 0L) (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                    onValueChange = { if (state.durationMs > 0L) onSeek((it * state.durationMs).toLong()) },
                     enabled = state.durationMs > 0L,
-                    colors = SliderDefaults.colors(
-                        thumbColor = accentColor,
-                        activeTrackColor = accentColor,
-                        inactiveTrackColor = colors.outlineVariant,
-                    ),
+                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(alpha = 0.25f)),
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = formatDuration(state.positionMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    Text(
-                        text = if (state.isBuffering) "Buffering…" else formatDuration(state.durationMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
-                    )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(formatDuration(state.positionMs), fontSize = 11.sp, color = Color.White.copy(alpha = 0.7f))
+                    Text(if (state.isBuffering) "Buffering…" else formatDuration(state.durationMs), fontSize = 11.sp, color = Color.White.copy(alpha = 0.7f))
                 }
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Spacer(Modifier.height(6.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onToggleShuffle) {
-                        Icon(
-                            imageVector = PulseIcons.Shuffle,
-                            contentDescription = "Shuffle",
-                            tint = if (state.shuffleEnabled) accentColor else colors.onSurfaceVariant,
-                        )
+                        Icon(PulseIcons.Shuffle, contentDescription = "Shuffle", tint = if (state.shuffleEnabled) accentColor else Color.White.copy(alpha = 0.75f))
                     }
                     IconButton(onClick = onPrevious, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            imageVector = PulseIcons.SkipPrevious,
-                            contentDescription = "Previous",
-                            tint = colors.onBackground,
-                            modifier = Modifier.size(30.dp),
-                        )
+                        Icon(PulseIcons.SkipPrevious, contentDescription = "Previous", tint = Color.White, modifier = Modifier.size(30.dp))
                     }
                     Box(
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(accentColor)
-                            .clickable(onClick = onPlayPause),
+                        modifier = Modifier.size(64.dp).clip(CircleShape).background(Color.White).clickable(onClick = onPlayPause),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = if (state.isPlaying) PulseIcons.Pause else PulseIcons.Play,
-                            contentDescription = if (state.isPlaying) "Pause" else "Play",
-                            tint = Color(0xFF0A0A0A),
+                            contentDescription = "Play/Pause",
+                            tint = Color.Black,
                             modifier = Modifier.size(32.dp),
                         )
                     }
                     IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            imageVector = PulseIcons.SkipNext,
-                            contentDescription = "Next",
-                            tint = colors.onBackground,
-                            modifier = Modifier.size(30.dp),
-                        )
+                        Icon(PulseIcons.SkipNext, contentDescription = "Next", tint = Color.White, modifier = Modifier.size(30.dp))
                     }
                     IconButton(onClick = onCycleRepeat) {
                         Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = PulseIcons.Repeat,
-                                contentDescription = "Repeat",
-                                tint = if (state.repeatMode != RepeatMode.OFF) accentColor else colors.onSurfaceVariant,
-                            )
-                            if (state.repeatMode == RepeatMode.ONE) {
-                                Text(
-                                    text = "1",
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = accentColor,
-                                )
-                            }
+                            Icon(PulseIcons.Repeat, contentDescription = "Repeat", tint = if (state.repeatMode != RepeatMode.OFF) accentColor else Color.White.copy(alpha = 0.75f))
+                            if (state.repeatMode == RepeatMode.ONE) Text("1", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = accentColor)
                         }
                     }
                 }
@@ -371,128 +354,50 @@ fun NowPlayingScreen(
             onDismissRequest = { showAddToPlaylist = false },
             title = { Text("Add to playlist") },
             text = {
-                if (playlists.isEmpty()) {
-                    Text("No custom playlists yet. Create one in Library.")
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        playlists.forEach { pl ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = colors.surfaceVariant,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        onAddTrackToPlaylist(pl.id, track)
-                                        showAddToPlaylist = false
-                                    },
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(pl.name, fontWeight = FontWeight.Medium)
-                                    Text("${pl.tracks.size} songs", color = colors.onSurfaceVariant)
-                                }
+                if (playlists.isEmpty()) Text("No playlists yet. Create one from the sidebar or Library.")
+                else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    playlists.forEach { pl ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                onAddTrackToPlaylist(pl.id, track)
+                                showAddToPlaylist = false
+                            },
+                        ) {
+                            Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(pl.name, fontWeight = FontWeight.Medium)
+                                Text("${pl.tracks.size} songs", color = colors.onSurfaceVariant)
                             }
                         }
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showAddToPlaylist = false }) { Text("Close") }
-            },
+            confirmButton = { TextButton(onClick = { showAddToPlaylist = false }) { Text("Close") } },
         )
     }
-}
 
-@Composable
-private fun SyncedLyricsView(
-    lyrics: LyricsResult,
-    isLoading: Boolean,
-    positionMs: Long,
-    accentColor: Color,
-    onSeek: (Long) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = MaterialTheme.colorScheme
-    if (isLoading) {
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            Text("Searching LRCLIB for synced lyrics…", color = colors.onSurfaceVariant)
-        }
-        return
-    }
-
-    if (lyrics.synced.isNotEmpty()) {
-        val activeIndex = LrcParser.activeLineIndex(lyrics.synced, positionMs)
-        val listState = rememberLazyListState()
-
-        LaunchedEffect(activeIndex) {
-            if (activeIndex >= 0) {
-                listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
-            }
-        }
-
-        LazyColumn(
-            state = listState,
-            modifier = modifier,
-            contentPadding = PaddingValues(vertical = 36.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            itemsIndexed(lyrics.synced, key = { idx, line -> "$idx:${line.timeMs}" }) { idx, line ->
-                val isActive = idx == activeIndex
-                Text(
-                    text = if (line.isGap) "♪  ♪  ♪" else line.text,
-                    style = if (isActive) {
-                        MaterialTheme.typography.headlineSmall
-                    } else {
-                        MaterialTheme.typography.titleMedium
-                    },
-                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isActive) accentColor else colors.onSurfaceVariant.copy(alpha = 0.58f),
-                    textAlign = TextAlign.Start,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onSeek(line.timeMs) }
-                        .padding(vertical = 2.dp),
-                )
-            }
-            item {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    text = "Lyrics via ${lyrics.source}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant.copy(alpha = 0.5f),
-                )
-            }
-        }
-    } else if (!lyrics.plainText.isNullOrBlank()) {
-        LazyColumn(
-            modifier = modifier,
-            contentPadding = PaddingValues(vertical = 20.dp),
-        ) {
-            item {
-                Text(
-                    text = lyrics.plainText,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.onBackground.copy(alpha = 0.9f),
-                    lineHeight = 28.sp,
-                )
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    text = "Plain lyrics via ${lyrics.source}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant.copy(alpha = 0.5f),
-                )
-            }
-        }
-    } else {
-        Box(modifier = modifier, contentAlignment = Alignment.Center) {
-            Text(
-                text = "No synced lyrics found on LRCLIB for this track.",
-                color = colors.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
+    if (showSleepDialog) {
+        AlertDialog(
+            onDismissRequest = { showSleepDialog = false },
+            title = { Text("Sleep Timer") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(null to "Off", 15 to "15 minutes", 30 to "30 minutes", 45 to "45 minutes", 60 to "60 minutes").forEach { (mins, label) ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                onSetSleepTimer(mins)
+                                showSleepDialog = false
+                            },
+                        ) {
+                            Text(label, modifier = Modifier.padding(12.dp), fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSleepDialog = false }) { Text("Close") } },
+        )
     }
 }

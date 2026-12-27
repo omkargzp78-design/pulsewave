@@ -10,17 +10,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -52,186 +54,118 @@ fun SettingsScreen(
     val colors = MaterialTheme.colorScheme
     val logs by DebugLogger.entries.collectAsState()
     var copyFeedback by remember { mutableStateOf<String?>(null) }
+    val eqPresets = listOf("Flat", "Bass Boost", "Vocal", "Acoustic", "Electronic", "Late Night")
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            Text(
-                text = "Settings",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = colors.onBackground,
-            )
+            Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = colors.onBackground)
         }
 
         // Appearance
         item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "Appearance",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ThemeMode.entries.forEach { mode ->
-                            FilterChip(
-                                selected = settings.themeMode == mode,
-                                onClick = {
-                                    onUpdateSettings(settings.copy(themeMode = mode))
-                                    DebugLogger.i("Settings", "Theme changed to ${mode.label}")
-                                },
-                                label = { Text(mode.label) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Audio quality
-        item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "Streaming Audio Quality",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        AudioQuality.entries.forEach { q ->
-                            FilterChip(
-                                selected = settings.audioQuality == q,
-                                onClick = {
-                                    onUpdateSettings(settings.copy(audioQuality = q))
-                                    DebugLogger.i("Settings", "Audio quality set to ${q.label}")
-                                },
-                                label = { Text(q.label) },
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "IPv4 Fallback for YouTube",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = colors.onSurface,
-                            )
-                            Text(
-                                text = "Retries stream resolution over IPv4 if dual-stack returns HTTP 403.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = settings.ipv4FallbackEnabled,
-                            onCheckedChange = { enabled ->
-                                onUpdateSettings(settings.copy(ipv4FallbackEnabled = enabled))
-                                DebugLogger.i("Settings", "IPv4 fallback=$enabled")
-                            },
+            SettingsCard("Appearance") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(ThemeMode.entries) { mode ->
+                        FilterChip(
+                            selected = settings.themeMode == mode,
+                            onClick = { onUpdateSettings(settings.copy(themeMode = mode)) },
+                            label = { Text(mode.label) },
                         )
                     }
                 }
             }
         }
 
-        // Diagnostics & Debug Logger
+        // Playback Engine
         item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "Diagnostics",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                    )
-                    Text(
-                        text = "Rolling 500-line log (${logs.size} lines captured) on ${platformDisplayName()}.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Button(
-                            onClick = {
-                                val text = DebugLogger.exportText()
-                                val ok = copyTextToClipboard("PulseWave Debug Log", text)
-                                copyFeedback = if (ok) "Copied ${logs.size} lines!" else "Copy unavailable."
-                                DebugLogger.i("Settings", "Debug log copy triggered (ok=$ok, lines=${logs.size})")
-                            },
-                        ) {
-                            Icon(
-                                imageVector = PulseIcons.Copy,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Copy Debug Log")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                DebugLogger.clear()
-                                copyFeedback = "Log cleared."
-                            },
-                        ) {
-                            Text("Clear")
-                        }
-                    }
-                    if (copyFeedback != null) {
-                        Text(
-                            text = copyFeedback!!,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.primary,
+            SettingsCard("Audio & Playback Engine") {
+                Text("Streaming Quality", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(AudioQuality.entries) { q ->
+                        FilterChip(
+                            selected = settings.audioQuality == q,
+                            onClick = { onUpdateSettings(settings.copy(audioQuality = q)) },
+                            label = { Text(q.label) },
                         )
                     }
-                    if (logs.isNotEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.surfaceContainerLowest,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                logs.takeLast(8).forEach { entry ->
-                                    Text(
-                                        text = entry.format(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = colors.onSurfaceVariant,
-                                    )
-                                }
+                }
+
+                ToggleRow(
+                    title = "Autoplay / Radio",
+                    subtitle = "Automatically queue related songs via InnerTube /next when your queue nears the end.",
+                    checked = settings.autoplayEnabled,
+                    onCheckedChange = { onUpdateSettings(settings.copy(autoplayEnabled = it)) },
+                )
+
+                ToggleRow(
+                    title = "Skip Silence",
+                    subtitle = "Trims silent sections during playback (active on Android Media3).",
+                    checked = settings.skipSilenceEnabled,
+                    onCheckedChange = { onUpdateSettings(settings.copy(skipSilenceEnabled = it)) },
+                )
+
+                ToggleRow(
+                    title = "IPv4 Fallback for YouTube",
+                    subtitle = "Pins YouTube/googlevideo hosts to IPv4 if dual-stack networks return HTTP 403.",
+                    checked = settings.ipv4FallbackEnabled,
+                    onCheckedChange = { onUpdateSettings(settings.copy(ipv4FallbackEnabled = it)) },
+                )
+
+                Column {
+                    Text("Crossfade: ${settings.crossfadeSeconds}s", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    Slider(
+                        value = settings.crossfadeSeconds.toFloat(),
+                        onValueChange = { onUpdateSettings(settings.copy(crossfadeSeconds = it.toInt())) },
+                        valueRange = 0f..12f,
+                        steps = 11,
+                    )
+                }
+
+                Text("Equalizer Preset", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(eqPresets) { preset ->
+                        FilterChip(
+                            selected = settings.equalizerPreset == preset,
+                            onClick = { onUpdateSettings(settings.copy(equalizerPreset = preset)) },
+                            label = { Text(preset) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Diagnostics
+        item {
+            SettingsCard("Diagnostics") {
+                Text(
+                    "Rolling 500-line log (${logs.size} lines captured) on ${platformDisplayName()}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = {
+                        val ok = copyTextToClipboard("PulseWave Debug Log", DebugLogger.exportText())
+                        copyFeedback = if (ok) "Copied ${logs.size} lines!" else "Copy unavailable."
+                    }) {
+                        Icon(PulseIcons.Copy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Copy Debug Log")
+                    }
+                    OutlinedButton(onClick = {
+                        DebugLogger.clear()
+                        copyFeedback = "Log cleared."
+                    }) { Text("Clear") }
+                }
+                copyFeedback?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.primary) }
+                if (logs.isNotEmpty()) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = colors.surfaceContainerLowest, modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(10.dp)) {
+                            logs.takeLast(10).forEach { entry ->
+                                Text(entry.format(), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant)
                             }
                         }
                     }
@@ -239,31 +173,38 @@ fun SettingsScreen(
             }
         }
 
-        // About & GPL-3.0 Attribution
+        // About
         item {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "PulseWave v0.1.0",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                    )
-                    Text(
-                        text = "Licensed under GNU GPL-3.0. Inspired by TeamBitChord/BitChord. Unofficial third-party client not affiliated with YouTube or Google.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                }
+            SettingsCard("About PulseWave") {
+                Text("PulseWave v1.1.0", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Open-source Material 3 music player for Android & Windows. Licensed under GNU GPL-3.0. " +
+                        "UI & architecture inspired by TeamBitChord/BitChord. Independent third-party client not affiliated with YouTube or Google.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun SettingsCard(title: String, content: @Composable () -> Unit) {
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }

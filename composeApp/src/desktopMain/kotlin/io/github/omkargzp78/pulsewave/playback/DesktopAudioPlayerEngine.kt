@@ -1,14 +1,16 @@
 /*
  * PulseWave — GPL-3.0
  * Windows Desktop JVM audio engine:
- *   1. Built-in OpenJFX MediaPlayer (MP3, M4A/AAC, WAV, HTTP(S) progressive audio/mp4 streams — zero external deps)
- *   2. Optional `mpv --no-video --vo=null` fallback if installed on PATH for FLAC/OGG/Opus/WebM
+ *   1. Built-in OpenJFX MediaPlayer routed through DesktopStreamProxy (attaches
+ *      exact InnerTube headers & supports HTTP 206 seeking — fixes v0.1.0 403 bug!)
+ *   2. Optional `mpv --no-video --vo=null` fallback for FLAC/OGG/Opus/WebM
  */
 package io.github.omkargzp78.pulsewave.playback
 
 import io.github.omkargzp78.pulsewave.logging.DebugLogger
 import io.github.omkargzp78.pulsewave.model.PlaybackState
 import io.github.omkargzp78.pulsewave.model.RepeatMode
+import io.github.omkargzp78.pulsewave.model.StreamStats
 import io.github.omkargzp78.pulsewave.model.Track
 import javafx.application.Platform
 import javafx.scene.media.Media
@@ -26,7 +28,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
@@ -38,6 +39,9 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
     override val state: StateFlow<PlaybackState> = _state.asStateFlow()
 
     override var streamUrlResolver: (suspend (Track, Boolean) -> ResolvedStream?)? = null
+    override var localDownloadLookup: ((String) -> String?)? = null
+    override var onTrackStarted: ((Track) -> Unit)? = null
+    override var onQueueAlmostEnded: ((Track) -> Unit)? = null
 
     private var fxPlayer: MediaPlayer? = null
     private var mpvProcess: Process? = null
@@ -48,7 +52,6 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
     private var mpvAvailable = false
     private var usingMpv = false
     private var mpvStartTimeMs = 0L
-    private var mpvAccumulatedMs = 0L
 
     private fun ensureFxStarted(onReady: () -> Unit) {
         if (fxInitialized.compareAndSet(false, true)) {
@@ -58,7 +61,6 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
                     onReady()
                 }
             }.onFailure { t ->
-                // Toolkit already started (IllegalStateException)
                 if (t is IllegalStateException) {
                     Platform.runLater(onReady)
                 } else {
@@ -124,67 +126,101 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
 
     private fun loadAndPlayCurrent(forceRefresh: Boolean) {
         val track = _state.value.currentTrack ?: return
+        onTrackStarted?.invoke(track)
+        if (_state.value.currentIndex >= _state.value.queue.lastIndex) {
+            onQueueAlmostEnded?.invoke(track)
+        }
+
         activeLoadJob?.cancel()
         stopCurrentBackends()
 
         activeLoadJob = scope.launch {
             _state.update { it.copy(isBuffering = true, isPlaying = false, positionMs = 0L, errorMessage = null) }
 
+            val offlinePath = localDownloadLookup?.invoke(track.id)?.takeIf { File(it).isFile }
             val targetUri: String
+            val rawUpstreamUri: String
             val mimeType: String?
             val headers: Map<String, String>
-            if (track.isStream) {
-                val resolver = streamUrlResolver
-                if (resolver == null) {
-                    _state.update { it.copy(isBuffering = false, errorMessage = "Stream resolver not ready") }
-                    return@launch
+            val stats: StreamStats
+
+            when {
+                offlinePath != null -> {
+                    val file = File(offlinePath)
+                    targetUri = file.toURI().toString()
+                    rawUpstreamUri = targetUri
+                    mimeType = track.mimeType ?: "audio/mp4"
+                    headers = emptyMap()
+                    stats = StreamStats("Offline Download", file.extension.uppercase(), 0, "Local Disk", false)
+                    DebugLogger.i("DesktopAudio", "Playing offline download '${track.title}'")
                 }
-                val stream = resolver(track, forceRefresh)
-                if (stream == null) {
-                    DebugLogger.e("DesktopAudio", "Failed to resolve stream URL for '${track.title}' (${track.id})")
-                    _state.update {
-                        it.copy(isBuffering = false, errorMessage = "Could not resolve audio stream for ${track.title}")
+                track.isLocalOrDownloaded -> {
+                    val file = File(track.uri)
+                    targetUri = if (file.exists()) file.toURI().toString() else track.uri
+                    rawUpstreamUri = targetUri
+                    mimeType = track.mimeType
+                    headers = emptyMap()
+                    stats = StreamStats("Local File", file.extension.uppercase(), 0, "Disk", false)
+                    DebugLogger.i("DesktopAudio", "Loading local file '${track.title}'")
+                }
+                else -> {
+                    val resolver = streamUrlResolver
+                    if (resolver == null) {
+                        _state.update { it.copy(isBuffering = false, errorMessage = "Stream resolver not ready") }
+                        return@launch
                     }
-                    return@launch
+                    val stream = resolver(track, forceRefresh)
+                    if (stream == null) {
+                        DebugLogger.e("DesktopAudio", "Failed to resolve stream URL for '${track.title}' (${track.id})")
+                        _state.update {
+                            it.copy(isBuffering = false, errorMessage = "Could not resolve audio stream for ${track.title}")
+                        }
+                        return@launch
+                    }
+                    rawUpstreamUri = stream.url
+                    mimeType = stream.mimeType
+                    headers = stream.headers
+                    // Route through local loopback proxy so JavaFX sends exact InnerTube headers!
+                    targetUri = DesktopStreamProxy.register(stream)
+                    stats = StreamStats(
+                        sourceLabel = "YouTube Music",
+                        codec = stream.mimeType.substringBefore(';').substringAfter('/'),
+                        bitrateKbps = stream.bitrateKbps,
+                        clientName = stream.clientName,
+                        usedIpv4 = stream.usedIpv4,
+                    )
+                    DebugLogger.i("DesktopAudio", "Proxying ${track.id} via ${stream.clientName} (${stream.mimeType}, ${stream.bitrateKbps} kbps)")
                 }
-                targetUri = stream.url
-                mimeType = stream.mimeType
-                headers = stream.headers
-                DebugLogger.i("DesktopAudio", "Resolved stream ${track.id} via ${stream.clientName} (${stream.mimeType}, ${stream.bitrateKbps} kbps)")
-            } else {
-                val file = File(track.uri)
-                targetUri = if (file.exists()) file.toURI().toString() else track.uri
-                mimeType = track.mimeType
-                headers = emptyMap()
-                DebugLogger.i("DesktopAudio", "Loading local file '${track.title}' (${file.extension})")
             }
 
-            val lower = (mimeType ?: targetUri).lowercase()
+            _state.update { it.copy(stats = stats) }
+
+            val lower = (mimeType ?: rawUpstreamUri).lowercase()
             val fxUnsupported = lower.contains(".flac") ||
                 lower.contains(".ogg") ||
                 lower.contains(".opus") ||
                 lower.contains("audio/webm") ||
-                lower.contains("codecs=opus") ||
                 lower.contains("opus")
 
             if (fxUnsupported && checkMpv()) {
-                startMpv(track, targetUri, headers)
+                startMpv(track, rawUpstreamUri, headers)
             } else if (fxUnsupported) {
-                val msg = "Format requires mpv on PATH (JavaFX supports MP3/M4A/AAC/WAV)"
+                val msg = "Codec requires mpv on PATH (built-in engine supports MP3/M4A/AAC/WAV)"
                 DebugLogger.w("DesktopAudio", "$msg for '${track.title}'")
                 _state.update { it.copy(isBuffering = false, errorMessage = msg) }
             } else {
-                startJavaFx(track, targetUri)
+                startJavaFx(track, targetUri, rawUpstreamUri, headers)
             }
         }
     }
 
-    private fun startJavaFx(track: Track, uri: String) {
+    private fun startJavaFx(track: Track, proxyOrFileUri: String, rawUri: String, headers: Map<String, String>) {
         ensureFxStarted {
             runCatching {
-                val media = Media(uri)
+                val media = Media(proxyOrFileUri)
                 val player = MediaPlayer(media)
                 player.volume = _state.value.volume.toDouble()
+                player.rate = _state.value.playbackSpeed.toDouble()
 
                 player.setOnReady {
                     val durMs = media.duration?.toMillis()?.toLong()?.takeIf { it > 0L } ?: track.durationMs
@@ -192,30 +228,22 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
                     player.play()
                     startPositionPolling()
                 }
-
                 player.setOnPlaying {
                     _state.update { it.copy(isPlaying = true, isBuffering = false) }
                     startPositionPolling()
                 }
-
-                player.setOnPaused {
-                    _state.update { it.copy(isPlaying = false) }
-                }
-
-                player.setOnEndOfMedia {
-                    handleTrackEnded()
-                }
-
+                player.setOnPaused { _state.update { it.copy(isPlaying = false) } }
+                player.setOnEndOfMedia { handleTrackEnded() }
                 player.setOnError {
                     val err = player.error
-                    DebugLogger.e("DesktopAudio", "JavaFX MediaPlayer error for '${track.title}': ${err?.message}", err)
+                    DebugLogger.e("DesktopAudio", "JavaFX error for '${track.title}': ${err?.message}", err)
                     if (track.isStream && retriedRefreshForTrackId != track.id) {
                         retriedRefreshForTrackId = track.id
                         DebugLogger.w("DesktopAudio", "Retrying stream URL refresh for ${track.id}")
                         loadAndPlayCurrent(forceRefresh = true)
                     } else if (checkMpv()) {
                         DebugLogger.w("DesktopAudio", "Falling back to mpv for '${track.title}'")
-                        startMpv(track, uri, emptyMap())
+                        startMpv(track, rawUri, headers)
                     } else {
                         _state.update {
                             it.copy(
@@ -226,20 +254,12 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
                         }
                     }
                 }
-
                 fxPlayer = player
             }.onFailure { t ->
-                DebugLogger.e("DesktopAudio", "Failed to create MediaPlayer for '${track.title}'", t)
-                if (checkMpv()) {
-                    startMpv(track, uri, emptyMap())
-                } else {
-                    _state.update {
-                        it.copy(
-                            isPlaying = false,
-                            isBuffering = false,
-                            errorMessage = t.message ?: "Unsupported audio URI",
-                        )
-                    }
+                DebugLogger.e("DesktopAudio", "MediaPlayer init failed for '${track.title}'", t)
+                if (checkMpv()) startMpv(track, rawUri, headers)
+                else _state.update {
+                    it.copy(isPlaying = false, isBuffering = false, errorMessage = t.message ?: "Unsupported audio URI")
                 }
             }
         }
@@ -247,16 +267,13 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
 
     private fun startMpv(track: Track, uri: String, headers: Map<String, String>) {
         usingMpv = true
-        mpvAccumulatedMs = 0L
         mpvStartTimeMs = System.currentTimeMillis()
         scope.launch {
             runCatching {
                 val cmd = mutableListOf(
-                    "mpv",
-                    "--no-video",
-                    "--vo=null",
-                    "--really-quiet",
+                    "mpv", "--no-video", "--vo=null", "--really-quiet",
                     "--volume=${(_state.value.volume * 100).toInt()}",
+                    "--speed=${_state.value.playbackSpeed}",
                 )
                 headers["User-Agent"]?.let { cmd.add("--user-agent=$it") }
                 headers["Referer"]?.let { cmd.add("--referrer=$it") }
@@ -269,9 +286,8 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
                 val exit = proc.waitFor()
                 if (mpvProcess === proc) {
                     mpvProcess = null
-                    if (exit == 0) {
-                        handleTrackEnded()
-                    } else {
+                    if (exit == 0) handleTrackEnded()
+                    else {
                         DebugLogger.e("DesktopAudio", "mpv exited with code $exit for '${track.title}'")
                         _state.update { it.copy(isPlaying = false, isBuffering = false) }
                     }
@@ -291,7 +307,7 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
             while (isActive) {
                 if (usingMpv) {
                     if (_state.value.isPlaying) {
-                        val pos = mpvAccumulatedMs + (System.currentTimeMillis() - mpvStartTimeMs)
+                        val pos = System.currentTimeMillis() - mpvStartTimeMs
                         _state.update { it.copy(positionMs = pos.coerceAtLeast(0L)) }
                     }
                 } else {
@@ -321,11 +337,8 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
     override fun play() {
         if (usingMpv) return
         val p = fxPlayer
-        if (p != null) {
-            runCatching { Platform.runLater { p.play() } }
-        } else if (_state.value.currentTrack != null) {
-            loadAndPlayCurrent(false)
-        }
+        if (p != null) runCatching { Platform.runLater { p.play() } }
+        else if (_state.value.currentTrack != null) loadAndPlayCurrent(false)
     }
 
     override fun pause() {
@@ -371,10 +384,7 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
     override fun previous() {
         val snap = _state.value
         if (snap.queue.isEmpty()) return
-        if (snap.positionMs > 3000L && !usingMpv) {
-            seekTo(0L)
-            return
-        }
+        if (snap.positionMs > 3000L && !usingMpv) { seekTo(0L); return }
         val prevIdx = if (snap.currentIndex <= 0) snap.queue.lastIndex else snap.currentIndex - 1
         retriedRefreshForTrackId = null
         _state.update {
@@ -386,26 +396,16 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
     private fun handleTrackEnded() {
         val snap = _state.value
         when (snap.repeatMode) {
-            RepeatMode.ONE -> {
-                if (usingMpv) loadAndPlayCurrent(false) else {
-                    seekTo(0L)
-                    play()
-                }
-            }
+            RepeatMode.ONE -> if (usingMpv) loadAndPlayCurrent(false) else { seekTo(0L); play() }
             RepeatMode.ALL -> next()
             RepeatMode.OFF -> {
-                if (snap.currentIndex < snap.queue.lastIndex || snap.shuffleEnabled) {
-                    next()
-                } else {
-                    _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
-                }
+                if (snap.currentIndex < snap.queue.lastIndex || snap.shuffleEnabled) next()
+                else _state.update { it.copy(isPlaying = false, positionMs = it.durationMs) }
             }
         }
     }
 
-    override fun toggleShuffle() {
-        _state.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
-    }
+    override fun toggleShuffle() { _state.update { it.copy(shuffleEnabled = !it.shuffleEnabled) } }
 
     override fun cycleRepeat() {
         _state.update {
@@ -424,10 +424,28 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
         _state.update { it.copy(volume = v) }
     }
 
+    override fun setPlaybackSpeed(speed: Float) {
+        val s = speed.coerceIn(0.5f, 2.0f)
+        fxPlayer?.let { p -> runCatching { Platform.runLater { p.rate = s.toDouble() } } }
+        _state.update { it.copy(playbackSpeed = s) }
+    }
+
+    override fun setSkipSilence(enabled: Boolean) {
+        // Not exposed by OpenJFX MediaPlayer; persisted for Android / future backends.
+    }
+
     override fun addToQueue(track: Track) {
         _state.update {
-            val newQueue = it.queue + track
-            it.copy(queue = newQueue, currentIndex = if (it.currentIndex < 0) 0 else it.currentIndex)
+            it.copy(queue = it.queue + track, currentIndex = if (it.currentIndex < 0) 0 else it.currentIndex)
+        }
+    }
+
+    override fun appendToQueue(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        _state.update { snap ->
+            val existing = snap.queue.map { it.id }.toSet()
+            val fresh = tracks.filter { it.id !in existing }
+            if (fresh.isEmpty()) snap else snap.copy(queue = snap.queue + fresh)
         }
     }
 
@@ -445,13 +463,12 @@ class DesktopAudioPlayerEngine : AudioPlayerEngine {
         }
     }
 
-    override fun clearError() {
-        _state.update { it.copy(errorMessage = null) }
-    }
+    override fun clearError() { _state.update { it.copy(errorMessage = null) } }
 
     override fun release() {
         activeLoadJob?.cancel()
         stopCurrentBackends()
+        DesktopStreamProxy.stop()
         scope.cancel()
     }
 

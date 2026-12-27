@@ -14,13 +14,16 @@ data class ResolvedStream(
     val headers: Map<String, String> = emptyMap(),
     val expiresAtMs: Long = 0L,
     val clientName: String = "",
+    val usedIpv4: Boolean = false,
 )
 
 interface AudioPlayerEngine {
     val state: StateFlow<PlaybackState>
 
-    /** Optional streaming URL resolver injected by Milestone 2 (InnerTube). */
     var streamUrlResolver: (suspend (track: Track, forceRefresh: Boolean) -> ResolvedStream?)?
+    var localDownloadLookup: ((trackId: String) -> String?)?
+    var onTrackStarted: ((Track) -> Unit)?
+    var onQueueAlmostEnded: ((Track) -> Unit)?
 
     fun setQueueAndPlay(tracks: List<Track>, startIndex: Int)
     fun play()
@@ -32,7 +35,10 @@ interface AudioPlayerEngine {
     fun toggleShuffle()
     fun cycleRepeat()
     fun setVolume(volume: Float)
+    fun setPlaybackSpeed(speed: Float)
+    fun setSkipSilence(enabled: Boolean)
     fun addToQueue(track: Track)
+    fun appendToQueue(tracks: List<Track>)
     fun removeFromQueue(index: Int)
     fun clearError()
     fun release()

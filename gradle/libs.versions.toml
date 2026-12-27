@@ -16,8 +16,8 @@ androidx-core = "1.16.0"
 androidx-lifecycle = "2.11.1"
 media3 = "1.11.2"
 javafx = "21.0.5"
-appVersionName = "0.1.0"
-appVersionCode = "1"
+appVersionName = "1.1.0"
+appVersionCode = "2"
 
 [libraries]
 # Compose Multiplatform (explicit coords per CMP 1.13.0 guidance)

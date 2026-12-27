@@ -78,6 +78,15 @@ class StreamResolver(
             endpoint = "https://youtubei.googleapis.com/youtubei/v1/player",
         ),
         InnerTubeClientProfile(
+            clientName = "ANDROID",
+            clientId = "3",
+            clientVersion = "21.26.364",
+            userAgent = "com.google.android.youtube/21.26.364 " +
+                "(Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002) gzip",
+            endpoint = "https://youtubei.googleapis.com/youtubei/v1/player",
+            androidSdkVersion = 35,
+        ),
+        InnerTubeClientProfile(
             clientName = "ANDROID_MUSIC",
             clientId = "21",
             clientVersion = "8.39.42",
@@ -85,6 +94,15 @@ class StreamResolver(
                 "(Linux; U; Android 15; en_US; Pixel 9 Pro; Build/AP4A.250205.002) gzip",
             endpoint = "https://music.youtube.com/youtubei/v1/player",
             androidSdkVersion = 35,
+        ),
+        InnerTubeClientProfile(
+            clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            clientId = "85",
+            clientVersion = "2.0",
+            userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 4.0.0.2) AppleWebKit/605.1.15 " +
+                "(KHTML, like Gecko) SamsungBrowser/9.2 TV Safari/605.1.15",
+            endpoint = "https://www.youtube.com/youtubei/v1/player",
+            origin = "https://www.youtube.com",
         ),
         InnerTubeClientProfile(
             clientName = "WEB_REMIX",
@@ -103,24 +121,20 @@ class StreamResolver(
         if (!forceRefresh) {
             cache[videoId]?.let { cached ->
                 if (cached.expiresAtMs > currentEpochMillis() + EXPIRY_BUFFER_MS) {
-                    DebugLogger.d("StreamResolver", "Cache hit for $videoId (${cached.clientName})")
+                    DebugLogger.d("StreamResolver", "Cache hit $videoId (${cached.clientName})")
                     return cached
-                } else {
-                    DebugLogger.i("StreamResolver", "Cached URL expired for $videoId; refreshing")
-                    cache.remove(videoId)
                 }
+                cache.remove(videoId)
             }
         } else {
             cache.remove(videoId)
         }
 
-        // Ensure visitorData is available before issuing player requests
         ytSource.ensureVisitorData(refresh = forceRefresh)
 
         val attemptIpv4Modes = buildList {
-            if (preferIpv4 && ipv4FallbackEnabled()) {
-                add(true)
-            } else {
+            if (preferIpv4 && ipv4FallbackEnabled()) add(true)
+            else {
                 add(false)
                 if (ipv4FallbackEnabled()) add(true)
             }
@@ -128,25 +142,24 @@ class StreamResolver(
 
         for (useIpv4 in attemptIpv4Modes) {
             val client = if (useIpv4) ipv4Client else normalClient
-            if (useIpv4) {
-                DebugLogger.w("StreamResolver", "Retrying $videoId with YouTube pinned to IPv4")
-            }
-
+            if (useIpv4) DebugLogger.w("StreamResolver", "Retrying $videoId pinned to IPv4")
             for (profile in clientProfiles) {
-                val candidate = tryProfile(client, profile, videoId) ?: continue
+                val candidate = tryProfile(client, profile, videoId, useIpv4) ?: continue
                 if (probeUrl(client, candidate)) {
                     if (useIpv4 && !preferIpv4) {
                         preferIpv4 = true
-                        DebugLogger.i("StreamResolver", "IPv4 fallback succeeded; remembering for session")
+                        DebugLogger.i("StreamResolver", "IPv4 fallback worked; pinning session")
                     }
                     cache[videoId] = candidate
-                    trimCache()
+                    while (cache.size > 40) {
+                        cache.keys.firstOrNull()?.let(cache::remove) ?: break
+                    }
                     return candidate
                 }
             }
         }
 
-        DebugLogger.e("StreamResolver", "All InnerTube clients failed to resolve playable audio for $videoId")
+        DebugLogger.e("StreamResolver", "All ${clientProfiles.size} InnerTube clients failed for $videoId")
         return null
     }
 
@@ -154,6 +167,7 @@ class StreamResolver(
         client: HttpClient,
         profile: InnerTubeClientProfile,
         videoId: String,
+        usedIpv4: Boolean,
     ): ResolvedStream? = runCatching {
         val body = buildJsonObject {
             putJsonObject("context") {
@@ -189,74 +203,70 @@ class StreamResolver(
         if (status != "OK") {
             val reason = (root["playabilityStatus"] as? JsonObject)
                 ?.let { (it["reason"] as? JsonPrimitive)?.contentOrNull }
-            DebugLogger.w("StreamResolver", "${profile.clientName} rejected $videoId: status=$status reason=$reason")
+            DebugLogger.w("StreamResolver", "${profile.clientName} rejected $videoId: $status ($reason)")
             return null
         }
 
         val streamingData = root["streamingData"] as? JsonObject ?: return null
-        val adaptive = streamingData["adaptiveFormats"] as? JsonArray ?: return null
         val maxBps = qualityProvider().maxKbps * 1000
         val preferMp4 = isDesktopPlatform()
 
-        data class CandidateFormat(val url: String, val mime: String, val bitrate: Int, val isMp4: Boolean)
+        data class CandidateFormat(val url: String, val mime: String, val bitrate: Int, val isMp4: Boolean, val isAudioOnly: Boolean)
 
-        val audioFormats = adaptive.mapNotNull { elem ->
-            val obj = elem as? JsonObject ?: return@mapNotNull null
-            val mime = (obj["mimeType"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-            if (!mime.startsWith("audio/")) return@mapNotNull null
-            val directUrl = (obj["url"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
-            val bitrate = (obj["bitrate"] as? JsonPrimitive)?.intOrNull
-                ?: (obj["averageBitrate"] as? JsonPrimitive)?.intOrNull
-                ?: 128_000
-            CandidateFormat(
-                url = directUrl,
-                mime = mime,
-                bitrate = bitrate,
-                isMp4 = mime.startsWith("audio/mp4"),
-            )
-        }
+        fun collect(arr: JsonArray?, audioOnlyFlag: Boolean): List<CandidateFormat> =
+            arr?.mapNotNull { elem ->
+                val obj = elem as? JsonObject ?: return@mapNotNull null
+                val mime = (obj["mimeType"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                if (audioOnlyFlag && !mime.startsWith("audio/")) return@mapNotNull null
+                if (!audioOnlyFlag && !mime.startsWith("video/mp4")) return@mapNotNull null
+                val directUrl = (obj["url"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+                val bitrate = (obj["bitrate"] as? JsonPrimitive)?.intOrNull
+                    ?: (obj["averageBitrate"] as? JsonPrimitive)?.intOrNull
+                    ?: 128_000
+                CandidateFormat(directUrl, mime, bitrate, mime.contains("mp4"), audioOnlyFlag)
+            }.orEmpty()
 
-        if (audioFormats.isEmpty()) {
-            DebugLogger.w("StreamResolver", "${profile.clientName} returned no direct audio URLs for $videoId (ciphered?)")
+        val candidates = collect(streamingData["adaptiveFormats"] as? JsonArray, true)
+            .ifEmpty { collect(streamingData["formats"] as? JsonArray, false) }
+
+        if (candidates.isEmpty()) {
+            DebugLogger.w("StreamResolver", "${profile.clientName} had no direct URLs for $videoId (ciphered/PoToken?)")
             return null
         }
 
-        val chosen = audioFormats
+        val chosen = candidates
             .sortedWith(
-                compareByDescending<CandidateFormat> { if (preferMp4) it.isMp4 else true }
+                compareByDescending<CandidateFormat> { it.isAudioOnly }
+                    .thenByDescending { if (preferMp4) it.isMp4 else true }
                     .thenByDescending { it.bitrate <= maxBps }
                     .thenByDescending { if (it.bitrate <= maxBps) it.bitrate else -it.bitrate },
             )
             .first()
-
-        val expiresAtMs = extractExpireEpochMs(chosen.url)
-            ?: (currentEpochMillis() + DEFAULT_TTL_MS)
 
         ResolvedStream(
             url = chosen.url,
             mimeType = chosen.mime,
             bitrateKbps = chosen.bitrate / 1000,
             headers = profile.mediaHeaders(),
-            expiresAtMs = expiresAtMs,
+            expiresAtMs = extractExpireEpochMs(chosen.url) ?: (currentEpochMillis() + DEFAULT_TTL_MS),
             clientName = profile.clientName,
+            usedIpv4 = usedIpv4,
         )
     }.onFailure { t ->
-        DebugLogger.w("StreamResolver", "${profile.clientName} failed for $videoId: ${t.message}")
+        DebugLogger.w("StreamResolver", "${profile.clientName} error for $videoId: ${t.message}")
     }.getOrNull()
 
     private suspend fun probeUrl(client: HttpClient, stream: ResolvedStream): Boolean = runCatching {
         val resp = client.get(stream.url) {
-            header("Range", "bytes=0-2048")
+            header("Range", "bytes=0-4096")
             stream.headers.forEach { (k, v) -> header(k, v) }
         }
         val code = resp.status.value
         val contentType = resp.headers["Content-Type"].orEmpty()
-        val ok = code in 200..299 && contentType.startsWith("audio/", ignoreCase = true)
+        val ok = code in 200..299 &&
+            (contentType.startsWith("audio/", true) || contentType.startsWith("video/mp4", true))
         if (!ok) {
-            DebugLogger.w(
-                "StreamResolver",
-                "Probe refused (${stream.clientName}): HTTP $code type=$contentType",
-            )
+            DebugLogger.w("StreamResolver", "Probe failed (${stream.clientName}): HTTP $code type=$contentType")
         }
         ok
     }.getOrElse { t ->
@@ -265,17 +275,8 @@ class StreamResolver(
     }
 
     private fun extractExpireEpochMs(url: String): Long? = runCatching {
-        val parsed = Url(url)
-        val expSec = parsed.parameters["expire"]?.toLongOrNull() ?: return null
-        expSec * 1000L
+        Url(url).parameters["expire"]?.toLongOrNull()?.times(1000L)
     }.getOrNull()
-
-    private fun trimCache() {
-        while (cache.size > 40) {
-            val firstKey = cache.keys.firstOrNull() ?: break
-            cache.remove(firstKey)
-        }
-    }
 
     companion object {
         private const val EXPIRY_BUFFER_MS = 2 * 60 * 1000L

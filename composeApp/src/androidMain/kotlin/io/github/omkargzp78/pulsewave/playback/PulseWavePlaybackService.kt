@@ -24,21 +24,40 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
- * Holds client-matched request headers for active googlevideo stream URLs
- * so OkHttpDataSource mirrors the exact client identity that minted each URL.
+ * Stores InnerTube client headers for active streams. Matches by exact URL first,
+ * then falls back to active googlevideo.com headers so HTTP 302 redirects never
+ * drop the required User-Agent / Origin / Referer headers.
  */
 object AndroidStreamHeaders {
-    private val map = ConcurrentHashMap<String, Map<String, String>>()
+    private val byUrl = ConcurrentHashMap<String, Map<String, String>>()
+
+    @Volatile
+    private var activeStreamHeaders: Map<String, String> = emptyMap()
 
     fun register(url: String, headers: Map<String, String>) {
         if (headers.isNotEmpty()) {
-            map[url] = headers
+            byUrl[url] = headers
+            activeStreamHeaders = headers
+            if (byUrl.size > 24) {
+                val oldest = byUrl.keys.firstOrNull()
+                if (oldest != null) byUrl.remove(oldest)
+            }
         }
     }
 
-    fun headersFor(url: String): Map<String, String> = map[url].orEmpty()
+    fun headersFor(url: String): Map<String, String> {
+        byUrl[url]?.let { return it }
+        val lower = url.lowercase()
+        if (lower.contains("googlevideo.com") || lower.contains("youtube.com")) {
+            return activeStreamHeaders
+        }
+        return emptyMap()
+    }
 
-    fun clear() = map.clear()
+    fun clear() {
+        byUrl.clear()
+        activeStreamHeaders = emptyMap()
+    }
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -67,6 +86,7 @@ class PulseWavePlaybackService : MediaSessionService() {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
+            .followSslRedirects(true)
             .addInterceptor(headerInterceptor)
             .build()
 
@@ -112,6 +132,7 @@ class PulseWavePlaybackService : MediaSessionService() {
 
         exoPlayer = player
         mediaSession = sessionBuilder.build()
+        activePlayerRef = player
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -125,10 +146,16 @@ class PulseWavePlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         DebugLogger.i("PlaybackService", "Destroying Media3 service")
+        activePlayerRef = null
         mediaSession?.release()
         mediaSession = null
         exoPlayer?.release()
         exoPlayer = null
         super.onDestroy()
+    }
+
+    companion object {
+        @Volatile
+        var activePlayerRef: ExoPlayer? = null
     }
 }

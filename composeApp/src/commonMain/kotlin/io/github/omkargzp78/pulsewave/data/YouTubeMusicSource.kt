@@ -7,6 +7,11 @@ package io.github.omkargzp78.pulsewave.data
 import io.github.omkargzp78.pulsewave.logging.DebugLogger
 import io.github.omkargzp78.pulsewave.model.BrowseCard
 import io.github.omkargzp78.pulsewave.model.BrowseCardType
+import io.github.omkargzp78.pulsewave.model.CollectionDetail
+import io.github.omkargzp78.pulsewave.model.HomeShelf
+import io.github.omkargzp78.pulsewave.model.MoodGenreChip
+import io.github.omkargzp78.pulsewave.model.SearchFilter
+import io.github.omkargzp78.pulsewave.model.ShelfItem
 import io.github.omkargzp78.pulsewave.model.Track
 import io.github.omkargzp78.pulsewave.model.TrackSource
 import io.ktor.client.HttpClient
@@ -34,6 +39,11 @@ data class SearchResponse(
     val cards: List<BrowseCard>,
 )
 
+data class ExploreResponse(
+    val shelves: List<HomeShelf>,
+    val moods: List<MoodGenreChip>,
+)
+
 class YouTubeMusicSource(
     private val httpClient: () -> HttpClient,
 ) {
@@ -50,52 +60,156 @@ class YouTubeMusicSource(
                 header("User-Agent", WEB_USER_AGENT)
             }.bodyAsText()
             val cleaned = raw.substringAfter('\n', raw.drop(5))
-            val parsed = json.parseToJsonElement(cleaned)
-            findVisitorData(parsed)
+            findVisitorData(json.parseToJsonElement(cleaned))
         }.onFailure { t ->
             DebugLogger.w("InnerTube", "Could not mint visitorData: ${t.message}")
         }.getOrNull()
 
         if (!minted.isNullOrBlank()) {
             visitorData = minted
-            DebugLogger.d("InnerTube", "Minted visitorData token (${minted.length} chars)")
+            DebugLogger.d("InnerTube", "Minted visitorData (${minted.length} chars)")
         }
         return visitorData
     }
 
-    suspend fun search(query: String): SearchResponse {
+    private suspend fun postMusic(endpoint: String, extraBody: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonObject {
+        val payload = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", "WEB_REMIX")
+                    put("clientVersion", WEB_REMIX_VERSION)
+                    put("hl", "en")
+                    put("gl", "US")
+                    visitorData?.let { put("visitorData", it) }
+                }
+            }
+            extraBody()
+        }
+        val text = httpClient().post("$MUSIC_BASE/$endpoint") {
+            contentType(ContentType.Application.Json)
+            header("User-Agent", WEB_USER_AGENT)
+            header("Origin", MUSIC_ORIGIN)
+            header("Referer", "$MUSIC_ORIGIN/")
+            header("X-YouTube-Client-Name", "67")
+            header("X-YouTube-Client-Version", WEB_REMIX_VERSION)
+            setBody(payload.toString())
+        }.bodyAsText()
+        val root = json.parseToJsonElement(text).jsonObject
+        root.obj("responseContext")?.str("visitorData")?.let { if (visitorData == null) visitorData = it }
+        return root
+    }
+
+    suspend fun fetchHomeShelves(): List<HomeShelf> {
+        val shelves = runCatching {
+            val root = postMusic("browse") { put("browseId", "FEmusic_home") }
+            parseShelves(root)
+        }.onFailure { t ->
+            DebugLogger.w("InnerTube", "Home browse failed: ${t.message}")
+        }.getOrDefault(emptyList())
+
+        if (shelves.isNotEmpty()) {
+            DebugLogger.i("InnerTube", "Home loaded ${shelves.size} shelves")
+            return shelves
+        }
+
+        // Graceful guest fallback shelves matching BitChord's rich home rows
+        val mixes = search("top music mixes", SearchFilter.SONGS).tracks
+        val releases = search("new music releases", SearchFilter.ALBUMS).cards
+        val indie = search("indie alternative hits", SearchFilter.SONGS).tracks
+        return buildList {
+            if (mixes.isNotEmpty()) add(HomeShelf("Song mixes", items = mixes.take(12).map { ShelfItem.SongItem(it) }))
+            if (releases.isNotEmpty()) add(HomeShelf("New releases", items = releases.take(12).map { ShelfItem.CardItem(it) }))
+            if (indie.isNotEmpty()) add(HomeShelf("Indie & alternative", items = indie.take(12).map { ShelfItem.SongItem(it) }))
+        }
+    }
+
+    suspend fun fetchExplore(): ExploreResponse {
+        val root = runCatching { postMusic("browse") { put("browseId", "FEmusic_explore") } }
+            .onFailure { DebugLogger.w("InnerTube", "Explore browse failed: ${it.message}") }
+            .getOrNull()
+
+        val shelves = root?.let(::parseShelves).orEmpty()
+        val moods = root?.let { r ->
+            collectRenderers(r, "musicNavigationButtonRenderer").mapNotNull { btn ->
+                val title = btn.obj("buttonText").runsText().ifBlank { return@mapNotNull null }
+                val params = btn.obj("clickCommand")?.obj("browseEndpoint")?.str("params") ?: return@mapNotNull null
+                MoodGenreChip(title = title, params = params)
+            }.distinctBy { it.title }.take(18)
+        }.orEmpty()
+
+        val finalShelves = if (shelves.isNotEmpty()) shelves else {
+            val charts = search("global top charts songs", SearchFilter.SONGS).tracks
+            val albums = search("new albums 2026", SearchFilter.ALBUMS).cards
+            buildList {
+                if (charts.isNotEmpty()) add(HomeShelf("Top charts", items = charts.take(12).map { ShelfItem.SongItem(it) }))
+                if (albums.isNotEmpty()) add(HomeShelf("New albums & singles", items = albums.take(12).map { ShelfItem.CardItem(it) }))
+            }
+        }
+        return ExploreResponse(shelves = finalShelves, moods = moods)
+    }
+
+    suspend fun browseMoodGenre(title: String, params: String): List<HomeShelf> = runCatching {
+        val root = postMusic("browse") {
+            put("browseId", "FEmusic_moods_and_genres_category")
+            put("params", params)
+        }
+        parseShelves(root).ifEmpty {
+            listOf(HomeShelf(title, items = search(title, SearchFilter.SONGS).tracks.map { ShelfItem.SongItem(it) }))
+        }
+    }.getOrDefault(emptyList())
+
+    suspend fun browseCollection(browseId: String): CollectionDetail? = runCatching {
+        val root = postMusic("browse") { put("browseId", browseId) }
+        val header = collectRenderers(root, "musicResponsiveHeaderRenderer").firstOrNull()
+            ?: collectRenderers(root, "musicDetailHeaderRenderer").firstOrNull()
+            ?: collectRenderers(root, "musicImmersiveHeaderRenderer").firstOrNull()
+
+        val title = header?.obj("title").runsText().ifBlank { "Collection" }
+        val subtitle = header?.obj("subtitle").runsText()
+            .ifBlank { header?.obj("straplineTextOne").runsText() }
+        val art = header?.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")?.bestThumbnailUrl()
+            ?: header?.obj("thumbnail")?.obj("croppedSquareThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")?.bestThumbnailUrl()
+
+        val seen = HashSet<String>()
+        val tracks = collectRenderers(root, "musicResponsiveListItemRenderer")
+            .mapNotNull { parseResponsiveTrack(it) }
+            .filter { seen.add(it.id) }
+
+        DebugLogger.i("InnerTube", "Browsed $browseId '$title' -> ${tracks.size} tracks")
+        CollectionDetail(
+            id = browseId,
+            title = title,
+            subtitle = subtitle,
+            artworkUrl = art,
+            tracks = tracks,
+        )
+    }.onFailure { t ->
+        DebugLogger.e("InnerTube", "browseCollection failed for $browseId", t)
+    }.getOrNull()
+
+    suspend fun fetchSearchSuggestions(input: String): List<String> {
+        val q = input.trim()
+        if (q.length < 2) return emptyList()
+        return runCatching {
+            val root = postMusic("music/get_search_suggestions") { put("input", q) }
+            collectRenderers(root, "searchSuggestionRenderer").mapNotNull { r ->
+                val text = r.obj("navigationEndpoint")?.obj("searchEndpoint")?.str("query")
+                    ?: r.obj("suggestion").runsText()
+                text.takeIf { it.isNotBlank() }
+            }.distinct().take(8)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun search(query: String, filter: SearchFilter = SearchFilter.ALL): SearchResponse {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return SearchResponse(emptyList(), emptyList())
-
         return runCatching {
-            val payload = buildJsonObject {
-                putJsonObject("context") {
-                    putJsonObject("client") {
-                        put("clientName", "WEB_REMIX")
-                        put("clientVersion", WEB_REMIX_VERSION)
-                        put("hl", "en")
-                        put("gl", "US")
-                        visitorData?.let { put("visitorData", it) }
-                    }
-                }
+            val root = postMusic("search") {
                 put("query", trimmed)
+                filter.params?.let { put("params", it) }
             }
-
-            val responseText = httpClient().post("$MUSIC_BASE/search") {
-                contentType(ContentType.Application.Json)
-                header("User-Agent", WEB_USER_AGENT)
-                header("Origin", MUSIC_ORIGIN)
-                header("Referer", "$MUSIC_ORIGIN/")
-                header("X-YouTube-Client-Name", "67")
-                header("X-YouTube-Client-Version", WEB_REMIX_VERSION)
-                setBody(payload.toString())
-            }.bodyAsText()
-
-            val root = json.parseToJsonElement(responseText).jsonObject
-            extractVisitorFromContext(root)?.let { if (visitorData == null) visitorData = it }
-
             val result = parseSearch(root)
-            DebugLogger.i("InnerTube", "Search '$trimmed' -> ${result.tracks.size} songs, ${result.cards.size} cards")
+            DebugLogger.i("InnerTube", "Search '$trimmed' [${filter.label}] -> ${result.tracks.size} songs, ${result.cards.size} cards")
             result
         }.getOrElse { t ->
             DebugLogger.e("InnerTube", "Search failed for '$trimmed'", t)
@@ -103,42 +217,116 @@ class YouTubeMusicSource(
         }
     }
 
-    suspend fun homeRecommendations(): List<Track> {
-        // Use a lightweight public music chart/trending query as dependable guest home feed
-        val featured = runCatching {
-            val payload = buildJsonObject {
-                putJsonObject("context") {
-                    putJsonObject("client") {
-                        put("clientName", "WEB_REMIX")
-                        put("clientVersion", WEB_REMIX_VERSION)
-                        put("hl", "en")
-                        put("gl", "US")
-                    }
-                }
-                put("browseId", "FEmusic_home")
+    suspend fun fetchUpNext(videoId: String): List<Track> {
+        val cleanId = videoId.removePrefix("yt:").trim()
+        if (cleanId.isBlank()) return emptyList()
+        return runCatching {
+            val root = postMusic("next") {
+                put("videoId", cleanId)
+                put("playlistId", "RDAMVM$cleanId")
+                put("isAudioOnly", true)
             }
-            val text = httpClient().post("$MUSIC_BASE/browse") {
-                contentType(ContentType.Application.Json)
-                header("User-Agent", WEB_USER_AGENT)
-                header("Origin", MUSIC_ORIGIN)
-                header("Referer", "$MUSIC_ORIGIN/")
-                header("X-YouTube-Client-Name", "67")
-                header("X-YouTube-Client-Version", WEB_REMIX_VERSION)
-                setBody(payload.toString())
-            }.bodyAsText()
-            val root = json.parseToJsonElement(text).jsonObject
-            extractVisitorFromContext(root)?.let { if (visitorData == null) visitorData = it }
-            parseSearch(root).tracks
+            val seen = hashSetOf("yt:$cleanId")
+            collectRenderers(root, "playlistPanelVideoRenderer").mapNotNull { r ->
+                val id = r.str("videoId") ?: return@mapNotNull null
+                val tid = "yt:$id"
+                if (!seen.add(tid)) return@mapNotNull null
+                val title = r.obj("title").runsText().ifBlank { return@mapNotNull null }
+                val artist = r.obj("shortBylineText").runsList().firstOrNull { it != " • " && it != "•" }.orEmpty()
+                val durText = r.obj("lengthText").runsText()
+                val art = r.obj("thumbnail")?.arr("thumbnails")?.bestThumbnailUrl()
+                Track(
+                    id = tid,
+                    title = title,
+                    artist = artist.ifBlank { "YouTube Music" },
+                    durationMs = parseDurationMs(durText) ?: 0L,
+                    artworkUrl = art,
+                    uri = id,
+                    source = TrackSource.YOUTUBE_MUSIC,
+                )
+            }.take(15)
         }.onFailure { t ->
-            DebugLogger.w("InnerTube", "Home browse failed: ${t.message}")
+            DebugLogger.w("InnerTube", "UpNext failed for $cleanId: ${t.message}")
         }.getOrDefault(emptyList())
+    }
 
-        return if (featured.isNotEmpty()) {
-            DebugLogger.i("InnerTube", "Home feed loaded ${featured.size} tracks")
-            featured.take(20)
-        } else {
-            search("top music hits").tracks.take(16)
+    private fun parseShelves(root: JsonObject): List<HomeShelf> {
+        val result = mutableListOf<HomeShelf>()
+        collectRenderers(root, "musicCarouselShelfRenderer").forEach { shelf ->
+            val title = shelf.obj("header")
+                ?.obj("musicCarouselShelfBasicHeaderRenderer")
+                ?.obj("title").runsText()
+                .ifBlank { return@forEach }
+
+            val items = mutableListOf<ShelfItem>()
+            shelf.arr("contents")?.forEach { entry ->
+                val obj = entry as? JsonObject ?: return@forEach
+                obj.obj("musicTwoRowItemRenderer")?.let { two ->
+                    parseTwoRowItem(two)?.let { items.add(it) }
+                }
+                obj.obj("musicResponsiveListItemRenderer")?.let { row ->
+                    val browse = parseBrowseCard(row)
+                    if (browse != null) items.add(ShelfItem.CardItem(browse))
+                    else parseResponsiveTrack(row)?.let { items.add(ShelfItem.SongItem(it)) }
+                }
+            }
+            if (items.isNotEmpty()) {
+                result.add(HomeShelf(title = title, items = items.take(18)))
+            }
         }
+        return result
+    }
+
+    private fun parseTwoRowItem(item: JsonObject): ShelfItem? {
+        val title = item.obj("title").runsText().ifBlank { return null }
+        val subtitle = item.obj("subtitle").runsText()
+        val art = item.obj("thumbnailRenderer")
+            ?.obj("musicThumbnailRenderer")
+            ?.obj("thumbnail")
+            ?.arr("thumbnails")
+            ?.bestThumbnailUrl()
+
+        val nav = item.obj("navigationEndpoint")
+        val watchId = nav?.obj("watchEndpoint")?.str("videoId")
+        val browse = nav?.obj("browseEndpoint")
+        val browseId = browse?.str("browseId")
+
+        if (!browseId.isNullOrBlank()) {
+            val pageType = browse
+                .obj("browseEndpointContextSupportedConfigs")
+                ?.obj("browseEndpointContextMusicConfig")
+                ?.str("pageType")
+                .orEmpty()
+            val type = when {
+                pageType.contains("ALBUM", true) || browseId.startsWith("MPREb_") -> BrowseCardType.ALBUM
+                pageType.contains("ARTIST", true) || browseId.startsWith("UC") -> BrowseCardType.ARTIST
+                else -> BrowseCardType.PLAYLIST
+            }
+            return ShelfItem.CardItem(
+                BrowseCard(
+                    id = browseId,
+                    title = title,
+                    subtitle = subtitle,
+                    artworkUrl = art,
+                    type = type,
+                ),
+            )
+        }
+
+        if (!watchId.isNullOrBlank()) {
+            return ShelfItem.SongItem(
+                Track(
+                    id = "yt:$watchId",
+                    title = title,
+                    artist = subtitle.split(" • ").firstOrNull().orEmpty().ifBlank { "YouTube Music" },
+                    durationMs = 0L,
+                    artworkUrl = art,
+                    uri = watchId,
+                    source = TrackSource.YOUTUBE_MUSIC,
+                ),
+            )
+        }
+        return null
     }
 
     private fun parseSearch(root: JsonObject): SearchResponse {
@@ -147,50 +335,24 @@ class YouTubeMusicSource(
         val seenTracks = HashSet<String>()
         val seenCards = HashSet<String>()
 
-        // 1. Check promoted card shelf first
         collectRenderers(root, "musicCardShelfRenderer").forEach { card ->
-            parseCardTrack(card)?.let { track ->
-                if (seenTracks.add(track.id)) tracks.add(track)
-            }
+            parseCardTrack(card)?.let { if (seenTracks.add(it.id)) tracks.add(it) }
         }
 
-        // 2. Parse responsive list rows; check browse items BEFORE videoId
         collectRenderers(root, "musicResponsiveListItemRenderer").forEach { row ->
             val browse = parseBrowseCard(row)
             if (browse != null) {
                 if (seenCards.add(browse.id)) cards.add(browse)
             } else {
-                parseResponsiveTrack(row)?.let { track ->
-                    if (seenTracks.add(track.id)) tracks.add(track)
-                }
+                parseResponsiveTrack(row)?.let { if (seenTracks.add(it.id)) tracks.add(it) }
             }
         }
 
-        // 3. Parse two-row items (home shelves / carousels)
         collectRenderers(root, "musicTwoRowItemRenderer").forEach { item ->
-            val videoId = item.obj("navigationEndpoint")?.obj("watchEndpoint")?.str("videoId")
-            if (!videoId.isNullOrBlank()) {
-                val title = item.obj("title").runsText().ifBlank { return@forEach }
-                val subtitle = item.obj("subtitle").runsText()
-                val art = item.obj("thumbnailRenderer")
-                    ?.obj("musicThumbnailRenderer")
-                    ?.obj("thumbnail")
-                    ?.arr("thumbnails")
-                    ?.bestThumbnailUrl()
-                val id = "yt:$videoId"
-                if (seenTracks.add(id)) {
-                    tracks.add(
-                        Track(
-                            id = id,
-                            title = title,
-                            artist = subtitle.split(" • ").firstOrNull().orEmpty().ifBlank { "YouTube Music" },
-                            durationMs = 0L,
-                            artworkUrl = art,
-                            uri = videoId,
-                            source = TrackSource.YOUTUBE_MUSIC,
-                        ),
-                    )
-                }
+            when (val parsed = parseTwoRowItem(item)) {
+                is ShelfItem.SongItem -> if (seenTracks.add(parsed.track.id)) tracks.add(parsed.track)
+                is ShelfItem.CardItem -> if (seenCards.add(parsed.card.id)) cards.add(parsed.card)
+                null -> Unit
             }
         }
 
@@ -205,11 +367,7 @@ class YouTubeMusicSource(
         val title = card.obj("title").runsText().ifBlank { return null }
         val subtitleRuns = card.obj("subtitle").runsList()
         val artist = subtitleRuns.firstOrNull { it != "Song" && it != "Video" && !it.contains(":") } ?: "YouTube Music"
-        val art = card.obj("thumbnail")
-            ?.obj("musicThumbnailRenderer")
-            ?.obj("thumbnail")
-            ?.arr("thumbnails")
-            ?.bestThumbnailUrl()
+        val art = card.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")?.bestThumbnailUrl()
         val durationMs = subtitleRuns.firstNotNullOfOrNull(::parseDurationMs) ?: 0L
         return Track(
             id = "yt:$videoId",
@@ -232,9 +390,9 @@ class YouTubeMusicSource(
             .orEmpty()
 
         val type = when {
-            pageType.contains("ALBUM", ignoreCase = true) || browseId.startsWith("MPREb_") -> BrowseCardType.ALBUM
-            pageType.contains("ARTIST", ignoreCase = true) || browseId.startsWith("UC") -> BrowseCardType.ARTIST
-            pageType.contains("PLAYLIST", ignoreCase = true) || browseId.startsWith("VL") -> BrowseCardType.PLAYLIST
+            pageType.contains("ALBUM", true) || browseId.startsWith("MPREb_") -> BrowseCardType.ALBUM
+            pageType.contains("ARTIST", true) || browseId.startsWith("UC") -> BrowseCardType.ARTIST
+            pageType.contains("PLAYLIST", true) || browseId.startsWith("VL") -> BrowseCardType.PLAYLIST
             else -> return null
         }
 
@@ -244,19 +402,8 @@ class YouTubeMusicSource(
             .ifBlank { return null }
         val subtitle = cols.getOrNull(1)?.jsonObjOrNull()
             ?.obj("musicResponsiveListItemFlexColumnRenderer")?.obj("text").runsText()
-        val art = row.obj("thumbnail")
-            ?.obj("musicThumbnailRenderer")
-            ?.obj("thumbnail")
-            ?.arr("thumbnails")
-            ?.bestThumbnailUrl()
-
-        return BrowseCard(
-            id = browseId,
-            title = title,
-            subtitle = subtitle,
-            artworkUrl = art,
-            type = type,
-        )
+        val art = row.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")?.bestThumbnailUrl()
+        return BrowseCard(id = browseId, title = title, subtitle = subtitle, artworkUrl = art, type = type)
     }
 
     private fun parseResponsiveTrack(row: JsonObject): Track? {
@@ -283,16 +430,15 @@ class YouTubeMusicSource(
             it.equals("Song", true) || it.equals("Video", true) || it.equals("Single", true) ||
                 it.equals("EP", true) || it.equals("Album", true)
         }
-        val durationMs = filteredMeta.firstNotNullOfOrNull(::parseDurationMs) ?: 0L
+        val fixedDur = row.arr("fixedColumns")?.firstOrNull()?.jsonObjOrNull()
+            ?.obj("musicResponsiveListItemFixedColumnRenderer")?.obj("text").runsText()
+        val durationMs = parseDurationMs(fixedDur)
+            ?: filteredMeta.firstNotNullOfOrNull(::parseDurationMs)
+            ?: 0L
         val nonDuration = filteredMeta.filter { parseDurationMs(it) == null }
         val artist = nonDuration.getOrNull(0).orEmpty().ifBlank { "YouTube Music" }
         val album = nonDuration.getOrNull(1).orEmpty()
-
-        val art = row.obj("thumbnail")
-            ?.obj("musicThumbnailRenderer")
-            ?.obj("thumbnail")
-            ?.arr("thumbnails")
-            ?.bestThumbnailUrl()
+        val art = row.obj("thumbnail")?.obj("musicThumbnailRenderer")?.obj("thumbnail")?.arr("thumbnails")?.bestThumbnailUrl()
 
         return Track(
             id = "yt:$videoId",
@@ -331,9 +477,6 @@ class YouTubeMusicSource(
         }
         return null
     }
-
-    private fun extractVisitorFromContext(root: JsonObject): String? =
-        root.obj("responseContext")?.str("visitorData")
 
     private fun parseDurationMs(text: String): Long? {
         val parts = text.trim().split(":")
