@@ -1,0 +1,181 @@
+name: PulseWave Build & Release
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Semantic version (MAJOR.MINOR.PATCH)"
+        required: true
+        default: "0.1.0"
+      publish_release:
+        description: "Publish GitHub Release"
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  check-compile:
+    name: Compile Check (Desktop JVM)
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Compile desktop Kotlin
+        run: ./gradlew :composeApp:compileKotlinDesktop --no-daemon --stacktrace
+
+  build-android:
+    name: Build Android APK (arm64-v8a + universal)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 37 & Build Tools
+        run: sdkmanager "platforms;android-37" "build-tools;36.0.0"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Decode release keystore (if configured)
+        id: signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 not set; falling back to debug-signed release APK."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Assemble release APKs
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          VERSION="${{ inputs.version_name || '0.1.0' }}"
+          CODE="${{ github.run_number }}"
+          ./gradlew :androidApp:assembleRelease \
+            -PappVersionName="$VERSION" \
+            -PappVersionCode="$CODE" \
+            --no-daemon --stacktrace
+
+      - name: Collect APKs
+        run: |
+          VERSION="${{ inputs.version_name || '0.1.0' }}"
+          mkdir -p dist-android
+          for f in androidApp/build/outputs/apk/release/*.apk; do
+            base=$(basename "$f")
+            if echo "$base" | grep -q "arm64-v8a"; then
+              cp "$f" "dist-android/PulseWave-${VERSION}-android-arm64-v8a.apk"
+            elif echo "$base" | grep -q "universal"; then
+              cp "$f" "dist-android/PulseWave-${VERSION}-android-universal.apk"
+            else
+              cp "$f" "dist-android/$base"
+            fi
+          done
+          ls -lh dist-android
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulsewave-android-apk
+          path: dist-android/*.apk
+
+  build-windows:
+    name: Build Windows x64 MSI
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Windows MSI
+        shell: pwsh
+        run: |
+          $ver = "${{ inputs.version_name || '0.1.0' }}"
+          if ($ver -match '^(\d+\.\d+\.\d+)') { $ver = $Matches[1] } else { $ver = "0.1.0" }
+          .\gradlew.bat :composeApp:packageMsi "-PappVersionName=$ver" --no-daemon --stacktrace
+
+      - name: Collect MSI
+        shell: pwsh
+        run: |
+          $ver = "${{ inputs.version_name || '0.1.0' }}"
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          $msi = Get-ChildItem -Path "composeApp\build\compose\binaries\main\msi" -Filter "*.msi" | Select-Object -First 1
+          if (-not $msi) { throw "No MSI generated!" }
+          Copy-Item $msi.FullName "dist-windows\PulseWave-$ver-windows-x64.msi"
+          Get-ChildItem dist-windows
+
+      - name: Upload Windows MSI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulsewave-windows-msi
+          path: dist-windows/*.msi
+
+  release:
+    name: Publish GitHub Release
+    needs: [ build-android, build-windows ]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ inputs.version_name }}"
+          TAG="v${VERSION}"
+          mkdir -p release-files
+          find artifacts -type f \( -name "*.apk" -o -name "*.msi" \) -exec cp {} release-files/ \;
+          ls -lh release-files
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-files/* --clobber
+          else
+            gh release create "$TAG" release-files/* \
+              --title "PulseWave ${TAG}" \
+              --notes "PulseWave ${TAG} — Android (arm64-v8a + universal APK) and Windows x64 MSI."
+          fi

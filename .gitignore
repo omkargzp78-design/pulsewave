@@ -1,0 +1,32 @@
+# Gradle & build outputs
+.gradle/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+local.properties
+
+# Kotlin / Java
+*.class
+*.log
+hs_err_pid*
+replay_pid*
+
+# Android / Signing
+*.apk
+*.aab
+*.ap_
+*.jks
+*.keystore
+keystore.properties
+
+# Packaging
+*.msi
+*.exe
+*.dmg
+*.zip
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

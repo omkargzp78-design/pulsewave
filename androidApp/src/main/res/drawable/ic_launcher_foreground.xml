@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Stylized sound-wave pulse emblem -->
+    <path
+        android:fillColor="#7C5CFF"
+        android:pathData="M30,46h6v16h-6z" />
+    <path
+        android:fillColor="#9A7BFF"
+        android:pathData="M41,36h6v36h-6z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M52,26h6v56h-6z" />
+    <path
+        android:fillColor="#4FD1C5"
+        android:pathData="M63,38h6v32h-6z" />
+    <path
+        android:fillColor="#38B2AC"
+        android:pathData="M74,48h6v12h-6z" />
+</vector>
