@@ -1,9 +1,11 @@
 # PulseWave Handoff
 
-- **Version:** `1.1.0` (versionCode `2`)
-- **What changed in v1.1.0:**
-  - Fixed Windows HTTP 403 playback bug via embedded loopback `DesktopStreamProxy` (`127.0.0.1` + OkHttp header injection + HTTP 206 seeking) and Android redirect header bug via `.googlevideo.com` suffix matching in `AndroidStreamHeaders`.
-  - Expanded InnerTube backend: `fetchHomeShelves`, `fetchExplore` + Moods/Genres, `browseCollection` (Albums/Artists/Playlists), filtered `search` + suggestions, `/next` autoplay radio, `TVHTML5_SIMPLY_EMBEDDED_PLAYER` + `ANDROID` + progressive fallback formats.
-  - Added real offline Downloads (`DownloadManager` / local `.m4a` storage + instant offline playback), History persistence, Sleep Timer, Playback Speed (`0.5×–2.0×`), Autoplay toggle, Skip Silence, Crossfade, EQ presets, Stats for Nerds, per-song LRCLIB timing offset.
-  - Rebuilt desktop UI to match BitChord-PC layout (top transport header with centered Now-Playing capsule, left sidebar with search/nav/playlists, horizontal square album-art carousels, right slide-in Lyrics & Queue drawer) + compact Android shell with History/Downloads/Settings access.
-- **Output folder:** `d:\Projects\PsychMusic\build\` (CI artifacts downloaded once `v1.1.0` finishes green).
+- **Version:** `1.2.0` (versionCode `3`)
+- **What shipped in v1.2.0 (Sprint 1 P0 + Sprint 2 P1 UI Polish):**
+  - Custom `PulseTypography` scale (`tnum` tabular numerals for timestamps), subtle `1dp` inner border highlights on artwork, circular crop for Artist cards.
+  - `SlimPillSlider` (razor-thin Apple-Music-style seekbar & volume slider with hover/drag thumb) + seekable centered top-bar capsule + Repeat-One `"1"` badge.
+  - Hover states & floating circular Play button on shelf cards, hover highlights + 3-dot context menu (`Add to Queue`, `Download Offline`, `Favorite`) on `TrackRow`, and `AnimatedEqualizerBars` on active playing tracks.
+  - `ShimmerSkeletonCarousel` loading states on `Home` & `Explore`, plus polished `EmptyStateCard`s with icon badges & pill CTAs.
+  - True 2-column Desktop `NowPlayingScreen` (340dp artwork + controls left, large Apple-Music-style synced lyrics / queue right) + wrapped `FlowRow` Stats-for-Nerds pills on Android.
+  - Matching dark AWT backing surface on Windows window to eliminate white resize flashes.
+- **Output folder:** `d:\Projects\PsychMusic\build\`

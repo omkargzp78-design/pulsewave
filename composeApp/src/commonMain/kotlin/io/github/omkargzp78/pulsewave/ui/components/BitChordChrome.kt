@@ -5,9 +5,15 @@
  */
 package io.github.omkargzp78.pulsewave.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,14 +40,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import io.github.omkargzp78.pulsewave.data.LrcParser
 import io.github.omkargzp78.pulsewave.data.LyricsResult
 import io.github.omkargzp78.pulsewave.model.BrowseCard
+import io.github.omkargzp78.pulsewave.model.BrowseCardType
 import io.github.omkargzp78.pulsewave.model.HomeShelf
 import io.github.omkargzp78.pulsewave.model.NavTab
 import io.github.omkargzp78.pulsewave.model.PlaybackState
@@ -87,6 +93,7 @@ fun BitChordTopBar(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onCycleRepeat: () -> Unit,
+    onSeek: (Long) -> Unit,
     onExpandNowPlaying: () -> Unit,
     onVolumeChange: (Float) -> Unit,
     onToggleDrawer: (RightDrawerMode) -> Unit,
@@ -155,16 +162,26 @@ fun BitChordTopBar(
                     Icon(PulseIcons.SkipNext, contentDescription = "Next", tint = colors.onSurface, modifier = Modifier.size(18.dp))
                 }
                 IconButton(onClick = onCycleRepeat, modifier = Modifier.size(32.dp)) {
-                    Icon(
-                        PulseIcons.Repeat,
-                        contentDescription = "Repeat",
-                        tint = if (state.repeatMode != RepeatMode.OFF) colors.primary else colors.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            PulseIcons.Repeat,
+                            contentDescription = "Repeat",
+                            tint = if (state.repeatMode != RepeatMode.OFF) colors.primary else colors.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        if (state.repeatMode == RepeatMode.ONE) {
+                            Text(
+                                text = "1",
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.primary,
+                            )
+                        }
+                    }
                 }
             }
 
-            // Center: Signature BitChord Now-Playing Capsule
+            // Center: Signature BitChord Now-Playing Capsule (seekable!)
             Box(
                 modifier = Modifier
                     .weight(0.40f)
@@ -174,18 +191,18 @@ fun BitChordTopBar(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .widthIn(max = 460.dp)
-                        .height(42.dp)
+                        .widthIn(max = 470.dp)
+                        .height(44.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(colors.surfaceContainerHigh)
-                        .border(1.dp, colors.outlineVariant, RoundedCornerShape(10.dp))
+                        .border(1.dp, Color(0x1EFFFFFF), RoundedCornerShape(10.dp))
                         .clickable(enabled = track != null, onClick = onExpandNowPlaying),
                 ) {
                     if (track == null) {
                         Icon(
                             imageVector = PulseIcons.MusicNote,
                             contentDescription = null,
-                            tint = colors.onSurfaceVariant.copy(alpha = 0.6f),
+                            tint = colors.onSurfaceVariant.copy(alpha = 0.55f),
                             modifier = Modifier.size(18.dp).align(Alignment.Center),
                         )
                     } else {
@@ -197,7 +214,7 @@ fun BitChordTopBar(
                                     .padding(horizontal = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                ArtworkThumb(track.artworkUrl, track.title, size = 28.dp, cornerRadius = 5.dp)
+                                ArtworkThumb(track.artworkUrl, track.title, size = 28.dp, cornerRadius = 6.dp)
                                 Spacer(Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -221,25 +238,33 @@ fun BitChordTopBar(
                                         text = "${state.stats.bitrateKbps}k",
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = colors.onSurfaceVariant,
+                                        color = colors.onSurface,
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(4.dp))
-                                            .background(colors.outlineVariant)
+                                            .background(Color(0x22FFFFFF))
                                             .padding(horizontal = 5.dp, vertical = 2.dp),
                                     )
-                                    Spacer(Modifier.width(6.dp))
+                                    Spacer(Modifier.width(8.dp))
                                 }
                                 Text(
                                     text = "${formatDuration(state.positionMs)} / ${formatDuration(state.durationMs)}",
-                                    fontSize = 10.sp,
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = colors.onSurfaceVariant,
                                 )
                             }
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier.fillMaxWidth().height(2.dp),
-                                color = colors.onSurface,
-                                trackColor = Color.Transparent,
+                            SlimPillSlider(
+                                value = progress,
+                                onValueChange = { frac ->
+                                    if (state.durationMs > 0L) onSeek((frac * state.durationMs).toLong())
+                                },
+                                enabled = state.durationMs > 0L,
+                                trackHeight = 2.5.dp,
+                                activeColor = colors.onSurface,
+                                inactiveColor = Color(0x1FFFFFFF),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .padding(horizontal = 8.dp),
                             )
                         }
                     }
@@ -258,17 +283,16 @@ fun BitChordTopBar(
                     tint = colors.onSurfaceVariant,
                     modifier = Modifier.size(16.dp),
                 )
-                Spacer(Modifier.width(4.dp))
-                Slider(
+                Spacer(Modifier.width(6.dp))
+                SlimPillSlider(
                     value = state.volume,
                     onValueChange = onVolumeChange,
-                    modifier = Modifier.width(84.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = colors.onSurface,
-                        activeTrackColor = colors.onSurface,
-                        inactiveTrackColor = colors.outlineVariant,
-                    ),
+                    trackHeight = 3.dp,
+                    activeColor = Color.White,
+                    inactiveColor = Color(0x38FFFFFF),
+                    modifier = Modifier.width(86.dp),
                 )
+                Spacer(Modifier.width(6.dp))
                 IconButton(
                     onClick = onExpandNowPlaying,
                     enabled = track != null,
@@ -558,6 +582,7 @@ fun ShelfCarouselSection(
                             subtitle = c.subtitle.ifBlank { c.type.name.lowercase().replaceFirstChar { it.uppercase() } },
                             artworkUrl = c.artworkUrl,
                             isActive = false,
+                            circular = c.type == BrowseCardType.ARTIST,
                             onClick = { onOpenCard(c) },
                         )
                     }
@@ -573,36 +598,74 @@ private fun ShelfSquareCard(
     subtitle: String,
     artworkUrl: String?,
     isActive: Boolean,
+    circular: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+
     Column(
+        horizontalAlignment = if (circular) Alignment.CenterHorizontally else Alignment.Start,
         modifier = Modifier
             .width(168.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .hoverable(interaction)
+            .background(if (hovered) Color(0x0AFFFFFF) else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(bottom = 4.dp),
+            .padding(bottom = 6.dp),
     ) {
         Box {
-            ArtworkThumb(artworkUrl = artworkUrl, title = title, size = 168.dp, cornerRadius = 10.dp)
+            ArtworkThumb(
+                artworkUrl = artworkUrl,
+                title = title,
+                size = 168.dp,
+                cornerRadius = 10.dp,
+                circular = circular,
+            )
+            // Subtle hover scrim + floating Play pill
+            AnimatedVisibility(
+                visible = hovered && !isActive,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(168.dp)
+                        .clip(if (circular) CircleShape else RoundedCornerShape(10.dp))
+                        .background(Color.Black.copy(alpha = 0.28f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(10.dp)
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Color.White),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(PulseIcons.Play, contentDescription = "Play", tint = Color.Black, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
             if (isActive) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                        .size(30.dp)
+                        .padding(10.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .background(colors.primary),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(PulseIcons.Play, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    AnimatedEqualizerBars(isPlaying = true, color = Color.White, height = 13.dp)
                 }
             }
         }
         Spacer(Modifier.height(8.dp))
         Text(
             text = title,
-            fontSize = 14.sp,
+            style = MaterialTheme.typography.bodyLarge,
             fontWeight = FontWeight.SemiBold,
             color = if (isActive) colors.primary else colors.onBackground,
             maxLines = 1,
@@ -610,7 +673,7 @@ private fun ShelfSquareCard(
         )
         Text(
             text = subtitle,
-            fontSize = 12.sp,
+            style = MaterialTheme.typography.bodySmall,
             color = colors.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -704,6 +767,7 @@ fun DesktopRightDrawer(
                     TrackRow(
                         track = item,
                         isActive = idx == state.currentIndex,
+                        isPlaying = state.isPlaying,
                         onClick = { onPlayQueueIndex(idx) },
                         trailing = {
                             IconButton(onClick = { onRemoveQueueIndex(idx) }, modifier = Modifier.size(28.dp)) {

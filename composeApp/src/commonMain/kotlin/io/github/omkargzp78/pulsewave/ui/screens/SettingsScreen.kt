@@ -176,7 +176,7 @@ fun SettingsScreen(
         // About
         item {
             SettingsCard("About PulseWave") {
-                Text("PulseWave v1.1.0", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("PulseWave v1.2.0", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
                     "Open-source Material 3 music player for Android & Windows. Licensed under GNU GPL-3.0. " +
                         "UI & architecture inspired by TeamBitChord/BitChord. Independent third-party client not affiliated with YouTube or Google.",

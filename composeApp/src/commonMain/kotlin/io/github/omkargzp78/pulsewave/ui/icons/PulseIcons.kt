@@ -347,4 +347,14 @@ object PulseIcons {
             }
         }
     }
+
+    val MoreVert: ImageVector by lazy {
+        vec("MoreVert") {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(12f, 5.5f); arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, 3f); arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, -3f)
+                moveTo(12f, 10.5f); arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, 3f); arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, -3f)
+                moveTo(12f, 15.5f); arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, 3f); arcToRelative(1.5f, 1.5f, 0f, true, true, 0f, -3f)
+            }
+        }
+    }
 }

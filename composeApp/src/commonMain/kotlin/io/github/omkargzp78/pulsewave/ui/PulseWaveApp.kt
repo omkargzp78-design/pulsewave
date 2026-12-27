@@ -308,7 +308,7 @@ fun PulseWaveApp(
     }
 
     LaunchedEffect(Unit) {
-        DebugLogger.i("App", "PulseWave v1.1.0 started on ${platformDisplayName()}")
+        DebugLogger.i("App", "PulseWave v1.2.0 started on ${platformDisplayName()}")
         if (hasLocalAudioPermission()) localTracks = localScanner.scanLocalTracks() else refreshLocal()
         refreshHome()
     }
@@ -474,6 +474,7 @@ fun PulseWaveApp(
                                 downloads = downloads.filterNot { it.track.id == dl.track.id }
                                 persistNow()
                             },
+                            onExploreClick = { activeCollection = null; activeTab = NavTab.EXPLORE },
                             modifier = mod,
                         )
                         NavTab.LOCAL -> LibraryScreen(
@@ -509,6 +510,7 @@ fun PulseWaveApp(
                                 onPlayPause = { engine.togglePlayPause() },
                                 onNext = { engine.next() },
                                 onCycleRepeat = { engine.cycleRepeat() },
+                                onSeek = { engine.seekTo(it) },
                                 onExpandNowPlaying = { if (currentTrack != null) showNowPlaying = true },
                                 onVolumeChange = { engine.setVolume(it) },
                                 onToggleDrawer = { drawerMode = it },

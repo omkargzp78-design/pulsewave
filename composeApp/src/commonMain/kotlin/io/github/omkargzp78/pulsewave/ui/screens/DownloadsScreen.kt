@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import io.github.omkargzp78.pulsewave.model.DownloadedTrack
 import io.github.omkargzp78.pulsewave.model.Track
 import io.github.omkargzp78.pulsewave.model.TrackSource
+import io.github.omkargzp78.pulsewave.ui.components.EmptyStateCard
 import io.github.omkargzp78.pulsewave.ui.components.TrackRow
 import io.github.omkargzp78.pulsewave.ui.icons.PulseIcons
 
@@ -42,6 +43,7 @@ fun DownloadsScreen(
     onPlayQueue: (List<Track>, Int) -> Unit,
     onToggleFavorite: (Track) -> Unit,
     onDeleteDownload: (DownloadedTrack) -> Unit,
+    onExploreClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -81,10 +83,13 @@ fun DownloadsScreen(
 
         if (downloads.isEmpty() && activeProgress.isEmpty()) {
             item {
-                Text(
-                    text = "Tap the download icon on any streamed song to save it for instant offline playback.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant,
+                EmptyStateCard(
+                    icon = PulseIcons.Download,
+                    title = "No offline downloads yet",
+                    subtitle = "Tap the download button on any streamed track to save it for instant offline listening.",
+                    ctaLabel = if (onExploreClick != null) "Explore Music" else null,
+                    onCtaClick = onExploreClick,
+                    modifier = Modifier.padding(top = 12.dp),
                 )
             }
         } else {

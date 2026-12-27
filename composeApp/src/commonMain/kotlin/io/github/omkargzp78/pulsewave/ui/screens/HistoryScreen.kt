@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.MaterialTheme
@@ -21,7 +22,9 @@ import androidx.compose.ui.unit.dp
 import io.github.omkargzp78.pulsewave.model.HistoryEntry
 import io.github.omkargzp78.pulsewave.model.Track
 import io.github.omkargzp78.pulsewave.platform.formatTimestamp
+import io.github.omkargzp78.pulsewave.ui.components.EmptyStateCard
 import io.github.omkargzp78.pulsewave.ui.components.TrackRow
+import io.github.omkargzp78.pulsewave.ui.icons.PulseIcons
 
 @Composable
 fun HistoryScreen(
@@ -38,7 +41,7 @@ fun HistoryScreen(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
             Row(
@@ -59,10 +62,11 @@ fun HistoryScreen(
         }
         if (entries.isEmpty()) {
             item {
-                Text(
-                    text = "Songs you play will appear here automatically.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant,
+                EmptyStateCard(
+                    icon = PulseIcons.History,
+                    title = "No listening history yet",
+                    subtitle = "Tracks you play on PulseWave will appear here automatically for quick replay.",
+                    modifier = Modifier.padding(top = 12.dp),
                 )
             }
         } else {

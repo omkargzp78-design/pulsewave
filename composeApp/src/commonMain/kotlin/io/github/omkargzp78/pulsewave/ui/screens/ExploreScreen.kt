@@ -30,6 +30,7 @@ import io.github.omkargzp78.pulsewave.model.HomeShelf
 import io.github.omkargzp78.pulsewave.model.MoodGenreChip
 import io.github.omkargzp78.pulsewave.model.Track
 import io.github.omkargzp78.pulsewave.ui.components.ShelfCarouselSection
+import io.github.omkargzp78.pulsewave.ui.components.ShimmerSkeletonCarousel
 
 @Composable
 fun ExploreScreen(
@@ -93,16 +94,8 @@ fun ExploreScreen(
         }
 
         if (isLoading && shelves.isEmpty()) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                    Text("   Loading Explore…", color = colors.onSurfaceVariant)
-                }
-            }
+            item { ShimmerSkeletonCarousel() }
+            item { ShimmerSkeletonCarousel() }
         }
 
         itemsIndexed(shelves, key = { idx, s -> "exp:$idx:${s.title}" }) { _, shelf ->

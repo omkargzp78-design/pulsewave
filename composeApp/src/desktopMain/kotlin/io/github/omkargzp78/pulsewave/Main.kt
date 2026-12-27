@@ -133,6 +133,9 @@ fun main() {
                 } else false
             },
         ) {
+            // Match AWT backing surface to dark app canvas to eliminate white resize flashes
+            window.background = Color(0x0C, 0x0C, 0x0E)
+            window.contentPane.background = Color(0x0C, 0x0C, 0x0E)
             PulseWaveApp(commandBridge = bridge)
         }
     }

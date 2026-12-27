@@ -4,7 +4,11 @@
 package io.github.omkargzp78.pulsewave.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,20 +21,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,10 +47,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import io.github.omkargzp78.pulsewave.model.PlaybackState
-import io.github.omkargzp78.pulsewave.model.RepeatMode
 import io.github.omkargzp78.pulsewave.model.Track
 import io.github.omkargzp78.pulsewave.model.formatDuration
 import io.github.omkargzp78.pulsewave.ui.icons.PulseIcons
+import io.github.omkargzp78.pulsewave.ui.theme.ArtworkInnerBorder
 
 @Composable
 fun ArtworkThumb(
@@ -49,21 +58,24 @@ fun ArtworkThumb(
     title: String,
     size: Dp,
     cornerRadius: Dp = 10.dp,
+    circular: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val shape: Shape = if (circular) CircleShape else RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(cornerRadius))
+            .clip(shape)
             .background(
                 Brush.linearGradient(
                     listOf(
-                        colors.primary.copy(alpha = 0.35f),
+                        colors.primary.copy(alpha = 0.28f),
                         colors.surfaceVariant,
                     ),
                 ),
-            ),
+            )
+            .border(1.dp, ArtworkInnerBorder, shape),
         contentAlignment = Alignment.Center,
     ) {
         if (!artworkUrl.isNullOrBlank()) {
@@ -77,8 +89,8 @@ fun ArtworkThumb(
             Icon(
                 imageVector = PulseIcons.MusicNote,
                 contentDescription = null,
-                tint = colors.onSurfaceVariant.copy(alpha = 0.8f),
-                modifier = Modifier.size(size * 0.44f),
+                tint = colors.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier.size(size * 0.42f),
             )
         }
     }
@@ -88,23 +100,50 @@ fun ArtworkThumb(
 fun TrackRow(
     track: Track,
     isActive: Boolean = false,
+    isPlaying: Boolean = false,
     isFavorite: Boolean = false,
     onClick: () -> Unit,
     onToggleFavorite: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null,
+    onDownload: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var menuExpanded by remember { mutableStateOf(false) }
+
+    val rowBg = when {
+        isActive -> colors.primaryContainer.copy(alpha = 0.62f)
+        hovered -> Color(0x0FFFFFFF)
+        else -> Color.Transparent
+    }
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (isActive) colors.primaryContainer.copy(alpha = 0.55f) else Color.Transparent)
+            .clip(RoundedCornerShape(10.dp))
+            .background(rowBg)
+            .hoverable(interaction)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        ArtworkThumb(track.artworkUrl, track.title, size = 48.dp, cornerRadius = 8.dp)
+        Box(contentAlignment = Alignment.Center) {
+            ArtworkThumb(track.artworkUrl, track.title, size = 46.dp, cornerRadius = 8.dp)
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black.copy(alpha = 0.52f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedEqualizerBars(isPlaying = isPlaying, color = colors.primary, height = 14.dp)
+                }
+            }
+        }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -127,13 +166,13 @@ fun TrackRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (onToggleFavorite != null) {
-            IconButton(onClick = onToggleFavorite, modifier = Modifier.size(36.dp)) {
+        if (onToggleFavorite != null && (hovered || isFavorite)) {
+            IconButton(onClick = onToggleFavorite, modifier = Modifier.size(34.dp)) {
                 Icon(
                     imageVector = if (isFavorite) PulseIcons.HeartFilled else PulseIcons.Heart,
                     contentDescription = "Favorite",
                     tint = if (isFavorite) colors.primary else colors.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(17.dp),
                 )
             }
         }
@@ -146,6 +185,50 @@ fun TrackRow(
                 color = colors.onSurfaceVariant,
                 modifier = Modifier.padding(start = 6.dp),
             )
+        }
+        if ((onAddToQueue != null || onDownload != null) && (hovered || menuExpanded)) {
+            Box {
+                IconButton(onClick = { menuExpanded = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = PulseIcons.MoreVert,
+                        contentDescription = "More actions",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    if (onAddToQueue != null) {
+                        DropdownMenuItem(
+                            text = { Text("Add to Queue") },
+                            onClick = {
+                                menuExpanded = false
+                                onAddToQueue()
+                            },
+                        )
+                    }
+                    if (onDownload != null && track.isStream) {
+                        DropdownMenuItem(
+                            text = { Text("Download Offline") },
+                            onClick = {
+                                menuExpanded = false
+                                onDownload()
+                            },
+                        )
+                    }
+                    if (onToggleFavorite != null) {
+                        DropdownMenuItem(
+                            text = { Text(if (isFavorite) "Remove Favorite" else "Save Favorite") },
+                            onClick = {
+                                menuExpanded = false
+                                onToggleFavorite()
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -169,6 +252,7 @@ fun AndroidMiniPlayer(
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)
             .clip(RoundedCornerShape(16.dp))
+            .border(1.dp, ArtworkInnerBorder, RoundedCornerShape(16.dp))
             .clickable(onClick = onExpand),
         color = colors.surfaceContainerHigh,
         tonalElevation = 0.dp,
@@ -181,20 +265,25 @@ fun AndroidMiniPlayer(
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ArtworkThumb(track.artworkUrl, track.title, size = 44.dp, cornerRadius = 8.dp)
+                ArtworkThumb(track.artworkUrl, track.title, size = 44.dp, cornerRadius = 9.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (state.isPlaying) {
+                            AnimatedEqualizerBars(isPlaying = true, color = colors.primary, height = 10.dp)
+                        }
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Text(
                         text = if (state.isBuffering) "Buffering…" else track.artist,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelMedium,
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -219,228 +308,10 @@ fun AndroidMiniPlayer(
             }
             LinearProgressIndicator(
                 progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
+                modifier = Modifier.fillMaxWidth().height(2.dp),
                 color = colors.primary,
                 trackColor = colors.outlineVariant,
             )
-        }
-    }
-}
-
-@Composable
-fun DesktopPlayerBar(
-    state: PlaybackState,
-    isFavorite: Boolean,
-    onExpand: () -> Unit,
-    onPlayPause: () -> Unit,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-    onSeek: (Long) -> Unit,
-    onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit,
-    onVolumeChange: (Float) -> Unit,
-    onToggleFavorite: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = MaterialTheme.colorScheme
-    val track = state.currentTrack
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(88.dp),
-        color = colors.surface,
-        tonalElevation = 0.dp,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Left: Track info
-            Row(
-                modifier = Modifier
-                    .weight(0.30f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(enabled = track != null, onClick = onExpand)
-                    .padding(end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ArtworkThumb(track?.artworkUrl, track?.title ?: "Nothing playing", size = 54.dp, cornerRadius = 8.dp)
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track?.title ?: "Nothing playing",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = when {
-                            track == null -> "Select a song to start"
-                            state.isBuffering -> "Buffering stream…"
-                            else -> track.artist
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (track != null) {
-                    IconButton(onClick = onToggleFavorite) {
-                        Icon(
-                            imageVector = if (isFavorite) PulseIcons.HeartFilled else PulseIcons.Heart,
-                            contentDescription = "Favorite",
-                            tint = if (isFavorite) colors.primary else colors.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-
-            // Center: Controls + seekbar
-            Column(
-                modifier = Modifier.weight(0.45f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    IconButton(onClick = onToggleShuffle, modifier = Modifier.size(34.dp)) {
-                        Icon(
-                            imageVector = PulseIcons.Shuffle,
-                            contentDescription = "Shuffle",
-                            tint = if (state.shuffleEnabled) colors.primary else colors.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    IconButton(onClick = onPrevious, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = PulseIcons.SkipPrevious,
-                            contentDescription = "Previous",
-                            tint = colors.onSurface,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(colors.primary)
-                            .clickable(enabled = track != null, onClick = onPlayPause),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (state.isPlaying) PulseIcons.Pause else PulseIcons.Play,
-                            contentDescription = if (state.isPlaying) "Pause" else "Play",
-                            tint = colors.onPrimary,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    IconButton(onClick = onNext, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = PulseIcons.SkipNext,
-                            contentDescription = "Next",
-                            tint = colors.onSurface,
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                    IconButton(onClick = onCycleRepeat, modifier = Modifier.size(34.dp)) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = PulseIcons.Repeat,
-                                contentDescription = "Repeat",
-                                tint = if (state.repeatMode != RepeatMode.OFF) colors.primary else colors.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            if (state.repeatMode == RepeatMode.ONE) {
-                                Text(
-                                    text = "1",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.primary,
-                                )
-                            }
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(0.92f),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = formatDuration(state.positionMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.width(38.dp),
-                    )
-                    Slider(
-                        value = if (state.durationMs > 0L) {
-                            (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
-                        } else 0f,
-                        onValueChange = { frac ->
-                            if (state.durationMs > 0L) {
-                                onSeek((frac * state.durationMs).toLong())
-                            }
-                        },
-                        enabled = track != null && state.durationMs > 0L,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(22.dp),
-                        colors = SliderDefaults.colors(
-                            thumbColor = colors.primary,
-                            activeTrackColor = colors.primary,
-                            inactiveTrackColor = colors.outlineVariant,
-                        ),
-                    )
-                    Text(
-                        text = formatDuration(state.durationMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.width(38.dp),
-                    )
-                }
-            }
-
-            // Right: Volume + expand
-            Row(
-                modifier = Modifier.weight(0.25f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.End,
-            ) {
-                Icon(
-                    imageVector = PulseIcons.Volume,
-                    contentDescription = "Volume",
-                    tint = colors.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Slider(
-                    value = state.volume,
-                    onValueChange = onVolumeChange,
-                    modifier = Modifier.width(100.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = colors.onSurface,
-                        activeTrackColor = colors.primary,
-                        inactiveTrackColor = colors.outlineVariant,
-                    ),
-                )
-                IconButton(onClick = onExpand, enabled = track != null) {
-                    Icon(
-                        imageVector = PulseIcons.Lyrics,
-                        contentDescription = "Now Playing",
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
         }
     }
 }
