@@ -12,7 +12,11 @@ val resolvedVersionCode = providers.gradleProperty("appVersionCode").orNull?.toI
 
 android {
     namespace = "io.github.omkargzp78.pulsewave"
-    compileSdk = libs.versions.android.compileSdk.get().toInt()
+    compileSdk {
+        version = release(libs.versions.android.compileSdk.get().toInt()) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "io.github.omkargzp78.pulsewave"

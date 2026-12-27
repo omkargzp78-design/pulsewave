@@ -25,7 +25,11 @@ val javafxVersion = libs.versions.javafx.get()
 kotlin {
     android {
         namespace = "io.github.omkargzp78.pulsewave.shared"
-        compileSdk = libs.versions.android.compileSdk.get().toInt()
+        compileSdk {
+            version = release(libs.versions.android.compileSdk.get().toInt()) {
+                minorApiLevel = 1
+            }
+        }
         minSdk = libs.versions.android.minSdk.get().toInt()
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_21)
